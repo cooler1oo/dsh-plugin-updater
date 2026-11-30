@@ -145,14 +145,27 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   })
 
   ctx.effect(() => {
+    /**
+     * 一轮巡查。
+     *
+     * 整体包一层 try/catch：插件跑在宿主进程里，一个未捕获的 Promise 拒绝
+     * 会污染宿主日志甚至打断调度，而巡查失败本身是可以下一轮重来的。
+     */
     const tick = async (): Promise<void> => {
-      if (!inActiveWindow(state.config.activeWindow)) return
-      const snapshot = await detect(market)
-      state.setSnapshot(snapshot)
-      if (state.config.autoUpdate) {
+      try {
+        if (!inActiveWindow(state.config.activeWindow)) return
+        const snapshot = await detect(market)
+        state.setSnapshot(snapshot)
+        if (!state.config.autoUpdate) return
         for (const item of snapshot.items) {
-          await runUpdate(item.name)
+          try {
+            await runUpdate(item.name)
+          } catch {
+            // 单个插件失败不影响后续插件。
+          }
         }
+      } catch {
+        // 检测整体失败（市场未启动等），下一轮再试。
       }
     }
     // 补写上次失败的播报：用真模型，输入是当天已成功的历史记录。
@@ -197,11 +210,15 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
      * 才生成。启动时若已过点而当天没写，同样补一次。
      */
     const maybeGenerateToday = async (): Promise<void> => {
-      const date = formatDate()
-      if (broadcastExists(date)) return
-      if (listPendingDates().includes(date)) return
-      if (!reachedBroadcastTime(state.config.broadcastTime)) return
-      await generateToday()
+      try {
+        const date = formatDate()
+        if (broadcastExists(date)) return
+        if (listPendingDates().includes(date)) return
+        if (!reachedBroadcastTime(state.config.broadcastTime)) return
+        await generateToday()
+      } catch {
+        // 生成失败交给 generateWithRetry 的待补写机制，不向外抛。
+      }
     }
 
     void maybeGenerateToday()
