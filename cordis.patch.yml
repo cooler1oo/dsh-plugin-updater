@@ -1,0 +1,6 @@
+# 插件更新台 bundle 层：插入宿主插件条目。
+# 由 dsh plugin --profile <name> add 自动装配（包声明 dsh.bundle.patch），无需手动编辑。
+- insert:
+    - id: dsh-plugin-updater
+      name: 'dsh-plugin-updater'
+      config: {}
