@@ -10,7 +10,7 @@ import { UpdaterState } from './state.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { detect } from './detector.ts'
-import { createMarketClient, createUpdateApi } from './market.ts'
+import { baseUrl, createMarketClient, createUpdateApi } from './market.ts'
 import { updateOne, needsRestart } from './updater.ts'
 import { appendEntry, createMemoryStore } from './history.ts'
 import { createHistoryStore, createStateStore } from './state-file.ts'
@@ -121,11 +121,21 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       },
       update: runUpdate,
       rollback: async (name) => {
-        const res = await fetch(`${process.env.DSH_WEB_URL ?? ''}/dsh-market/api/v1/rollback`, {
+        // 回退按 operationId 定位：市场只对做过兼容性校验、留下恢复点的那次
+        // 操作开放回退。找不到记录就说明没有可回退的恢复点。
+        const last = state.history.find(h => h.name === name && h.operationId !== undefined)
+        if (last?.operationId === undefined) {
+          return { ok: false, message: '没有可供回退的恢复点' }
+        }
+        const res = await fetch(`${baseUrl()}/dsh-market/api/v1/rollback`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ operationId: last.operationId }),
         })
-        return res.ok ? { ok: true } : { ok: false, message: `HTTP ${res.status}` }
+        if (!res.ok) {
+          const body = await res.json().catch(() => null) as { error?: string } | null
+          return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
+        }
+        return { ok: true }
       },
       history: async () => await historyStore.load(),
       broadcast: async (date) => {
@@ -151,11 +161,26 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         }
       }
     }
-    void backfillPending(
-      { complete: async () => '' },
-      { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
-      (date) => ({ date, updates: [], total: 0, generatedAt: '', modelLabel: '' }),
-    ).catch(() => undefined)
+    // 补写上次失败的播报：用真模型，输入是当天已成功的历史记录。
+    const llmForBackfill = findLlmService(ctx)
+    if (llmForBackfill !== null) {
+      const client = createLlmClient(llmForBackfill, {
+        provider: state.config.broadcastProvider,
+        model: state.config.broadcastModel,
+        reasoningEffort: state.config.broadcastReasoningEffort,
+      })
+      void backfillPending(
+        client,
+        { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
+        (date) => ({
+          date,
+          updates: successesOn(state.history as never, date),
+          total: state.snapshot.total,
+          generatedAt: state.config.broadcastTime,
+          modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
+        }),
+      ).catch(() => undefined)
+    }
     void tick()
     const timer = setInterval(() => { void tick() }, Math.max(1, state.config.checkIntervalMinutes) * 60_000)
     return () => { clearInterval(timer) }

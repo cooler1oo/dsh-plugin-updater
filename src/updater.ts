@@ -24,6 +24,8 @@ export interface Failure {
 /** 一次更新的结果。 */
 export interface UpdateOutcome {
   name: string
+  /** 市场操作 id；回退需要它。 */
+  operationId?: string
   from: string
   to: string
   result: 'succeeded' | 'failed' | 'skipped'
@@ -70,7 +72,9 @@ export async function updateOne(
 ): Promise<UpdateOutcome> {
   const pollIntervalMs = options.pollIntervalMs ?? 1000
   const timeoutMs = options.timeoutMs ?? 180000
-  const base = { name: item.name, from: item.installed, to: item.target ?? item.installed }
+  const base = { name: item.name, from: item.installed, to: item.target ?? item.installed } as {
+    name: string; from: string; to: string; operationId?: string
+  }
 
   let started: Awaited<ReturnType<UpdateApi['start']>>
   try {
@@ -92,6 +96,7 @@ export async function updateOne(
     return { ...base, result: 'skipped', finishedAt: new Date().toISOString() }
   }
 
+  base.operationId = started.operationId
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const state = await api.poll(started.operationId)
