@@ -7,14 +7,8 @@
   "packageManager": "pnpm@10.17.0",
   "main": "lib/index.js",
   "exports": {
-    ".": {
-      "types": "./lib/types/index.d.ts",
-      "default": "./lib/index.js"
-    },
-    "./client": {
-      "types": "./lib/types/client/index.d.ts",
-      "default": "./lib/client.js"
-    },
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -28,14 +22,17 @@
     }
   },
   "files": [
-    "lib",
+    "lib/index.js",
+    "lib/index.js.map",
+    "lib/client.js",
+    "lib/client.js.map",
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "node build.mjs && tsc -p tsconfig.build.json",
+    "build": "node build.mjs",
     "build:test": "node build-test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node build-test.mjs && node --test tests/",
@@ -44,18 +41,6 @@
   "engines": {
     "node": "^22.19 || >=24",
     "dsh": ">=0.2.0-rc.2"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/schemastery": "*"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": {
-      "optional": true
-    },
-    "@deepseek-ai/schemastery": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
