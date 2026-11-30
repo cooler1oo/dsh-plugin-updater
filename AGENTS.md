@@ -1,27 +1,35 @@
 # 本项目长期记忆（仅限本目录）
 
-本目录 D:\deepseek\project\更新插件 下的所有会话专门用于：
+本目录 D:\deepseek\project\更新插件 是 **DSH 插件更新台（dsh-plugin-updater）** 的开发仓库。
 
-1. 对本机 DSH（DeepSeek Harness）的插件进行更新；
-2. 制作对每个插件更新的详细内容进行解释介绍的更新播报。
+## 项目定位
 
-播报要求：通俗易懂，面向编程小白；出现专业术语和名词时给出清楚的讲解和指导；必要时拓展专业知识和教学内容，方便用户学习和理解。
+开发一个可视化 DSH 插件，取代旧的黑箱看门狗机制。插件负责：自动检测本机 DSH 插件的可更新项、执行更新（含发布年龄豁免、bundle-in-use 重启链路）、生成面向编程小白的中文更新播报、在 DSH 内提供可视化控制台（插件卡片/详情页/配置项/播报推送页）。
 
-此记忆仅属于本项目，不是全局长期记忆。
+## 用户明确的设计决策（grilling 2026-11-30 达成）
 
-## 自动化架构（2026-11-30 起：看门狗 + 单一播报唤醒）
+- 角色：可视化控制台，自动更新为主，不依赖用户手动点击；能应对 bundle-in-use 等场景。
+- 更新路径：优先 dshmarket API，不通时走原生插件页通道；bundle-in-use 实测无轻量解法，只能走"关插件→重启→更新→开插件→重启"长链路，插件应自动执行。
+- 自动化：默认全自动更新打开；配置项可调（含是否全自动）。
+- 回退：市场 rollback 回退上一版，默认手动按钮；异常时自动回退。
+- 播报：插件内部调 ctx.llm 生成（不再用会话定时任务），模型/提供商/思考强度（默认 low）可调；播报每天一次，写本地文件夹，不上 Git/云端；失败写日志、重试并在下次启动补写。
+- 播报推送：每天首次打开 DSH 时侧栏推送当天播报，点击后由插件自有前端风格渲染页展示（先做 demo 审核风格与流程）。
+- 数据：所有本地数据（播报、历史、配置、日志）都不进 Git 仓库，便于日后开源插件。
+- 仓库：cooler1oo/dsh-plugin-updater（公开），只放插件源码与文档，旧机制文件已清除。
+- 技术栈：TypeScript，双端插件模板 bugmaker2/dsh-plugin-template（host + React client + Typert Remote）。
+- 插件名：包名 dsh-plugin-updater，显示名"插件更新台"。
+- 视觉：先做 demo 用 mock 数据；信息直观 > 操作流程健全流畅 > 视觉与本机自定义风格协调；也可自创风格供审核。
+- 旧机制：Windows 计划任务、VBS 启动器、看门狗脚本、DSH schedule 任务、旧播报文件已全部删除，不留备份。
 
-为节省 token，检测与更新由**看门狗脚本**完成，模型只在 23:10 唤醒一次写播报。
+## 关键技术依据（查证过）
 
-- 看门狗：`更新播报/watchdog.mjs`，由 Windows 计划任务 `DSH-Plugin-Watchdog` 每 10 分钟经**静默启动器**（`C:/Users/39681/AppData/Local/Temp/dsh-watchdog.vbs`，wscript.exe 运行，不弹黑框）调用 node.exe 触发（脚本内自检 08:00–23:10 窗口与 DSH 在线状态，23:10 后自动退出，次日 DSH 上线自然恢复）。全程不唤醒模型、零 token。
-- 看门狗职责：检测（原生插件页等价数据源 /dsh-market/update-notifications，按"已装≠可装"并计入 heldUpdate）→ 对暂缓版本把目标版本合并进 pnpm-workspace.yaml 同名现有行的 minimumReleaseAgeExclude（**不能另起同名新行，pnpm 只读第一行**）→ 带 busyPolicy=drain 串行触发更新（市场一次只跑一个）→ 轮询操作结果，成功的写进 `更新播报/_watchdog-state.json` 的 broadcastFacts。
-- 原 30 分钟唤醒模型的巡查任务已暂停（schedule-db0ccdff-0917-4cc9-bf0b-2e04f90960d1），不再使用。
-- 23:10 收尾任务（schedule-d051bf49-f2bf-4942-bf05-b5252fc217ff）读取 broadcastFacts 写当天播报；当天无更新则建"当日无更新内容"文件。
+- 检测：读 /dsh-market/update-notifications，按"已装版本≠可装版本"计数并把 heldUpdate 算入（v1 summary 有 30 分钟缓存且隐藏暂缓版）。
+- 发布年龄豁免：合并进 pnpm-workspace.yaml 同名现有行，用 " || 版本" 追加；pnpm 只读第一行。
+- CLI dsh plugin 无法操作 desktop profile（Electron 独占），用 HTTP API。
+- bundle-in-use 查证：宿主 removeBundle/updateBundle 遇 fiber 引用即拒绝；热卸载只覆盖本会话 hotMount 句柄；reload-self 只重载市场自身；没有进程内释放办法，必须重启。
+- 模型调用：ctx.llm / ctx.remote.llm，插件可用 llm.stream（dsh-pet、dsh-hindsight-gui 已有先例）。
 
-## 关键机制说明
+## 工作约定
 
-- 暂缓版本（heldUpdate）不是无法更新：原生插件页会先加版本豁免再安装。市场 v1 API 在豁免合并前报 updateAvailable=false，合并后立即变 true，此时带 busyPolicy=drain 即可更新。
-- CLI `dsh plugin` 无法操作 desktop profile（被 Electron 独占），必须用 HTTP API。
-- 发布年龄排除行：同名只能一行，新版本用 ` || 版本` 追加到现有行内。
-- 插件正被会话占用时更新会报 `bundle-in-use`（retryable=false，但并非永久失败）：看门狗把它记为 `retry-after-restart`；当 DSH status 的 runningAgents 为空、且非 busy/非 drain 时，看门狗会**自动安全重启 DSH**（taskkill 主进程 PID + Start-Process 重新启动，带 10 分钟冷却），检测到 bootId 变化后清除待重试项并在下轮重新更新。重启绝不在有会话运行时进行。HTTP 409（OPERATION_BUSY）表示市场忙，本轮跳过、下轮再试。
-- 桌面端自重启接口 /dsh-market/restart 被禁用（403），所以走进程级重启。看门狗由静默启动器 `C:/Users/39681/AppData/Local/Temp/dsh-watchdog.vbs`（纯 ASCII + ChrW 构造中文路径）经 wscript.exe 触发，避免弹出黑色控制台窗口。
+- 向小白用户解释术语，保持客观理性；常规技术实现自主决策，重大方向/数据移除/产品决策先问用户。
+- 本记忆只属于本项目，不是全局长期记忆。
