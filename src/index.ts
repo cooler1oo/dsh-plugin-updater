@@ -41,8 +41,6 @@ export { inActiveWindow }
 
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
-  const logger = (ctx as { logger?: { info?(m: string): void; warn?(m: string): void } }).logger
-  logger?.info?.('dsh-plugin-updater: apply() entered')
   const resolved = normalizeConfig(config)
   const state = new UpdaterState(resolved)
   const market = createMarketClient()
@@ -106,8 +104,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   // 宿主的 Web 服务必须经 ctx.inject 回调取得；直接读 ctx.webServer 是 undefined。
   ctx.inject(['webServer'], (webCtx: unknown) => {
-    const ws = (webCtx as { webServer?: { port?: number } }).webServer
-    logger?.info?.(`dsh-plugin-updater: mounting routes, port=${String(ws?.port)}`)
     ;(webCtx as { effect(fn: () => () => void, label?: string): void }).effect(() => {
     const dispose = mountRoutes(webCtx, state, {
       refresh: async () => {
