@@ -16,6 +16,14 @@ import type { HistoryEntry } from './history.ts'
  */
 const HTTP_BASE = '/plugins/dsh-plugin-updater'
 
+/**
+ * 构建标记。
+ *
+ * 每次构建都不同，用来判断"响应到底来自哪一版代码"——热重载可能复用旧
+ * fiber，只有靠它才能确认新代码有没有真的生效。
+ */
+const BUILD_STAMP = process.env.UPDATER_BUILD_STAMP ?? 'dev'
+
 /** 宿主 webServer 服务的最小子集。 */
 interface WebServer {
   register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => unknown }): () => void
@@ -122,7 +130,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history }))
+  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history, build: BUILD_STAMP }))
   post('refresh', async () => ({ snapshot: await deps.refresh() }))
   post('update', async body => {
     const name = typeof body.name === 'string' ? body.name : ''

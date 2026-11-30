@@ -3,16 +3,78 @@
  *
  * 端口从 `DSH_WEB_URL` 读，因为 DSH 每次重启都可能换端口。
  */
+import dns from 'node:dns'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { dataDir } from './state-file.ts'
 import type { MarketClient } from './detector.ts'
 import type { UpdateApi } from './updater.ts'
+import { logInfo } from './log.ts'
 
-/** 默认回退地址，仅在环境变量缺失时使用。 */
+/**
+ * 让 Node 的 fetch 优先走 IPv4。
+ *
+ * Node 内置 fetch（undici）在部分环境会优先解析 IPv6；本机 IPv6 不通时会
+ * 直接报 "fetch failed"，而 curl 因为会自动回退 IPv4 所以看起来正常。
+ * 这是实测踩到的问题（插件第一次跑 refresh 就是这个报错）。
+ */
+try {
+  dns.setDefaultResultOrder('ipv4first')
+} catch {
+  // 老版本 Node 没有这个方法，忽略即可。
+}
+
+/** 默认回退地址，仅在拿不到任何端口信息时使用。 */
 const FALLBACK_BASE = 'http://127.0.0.1:28871'
+
+/**
+ * 宿主注入的 Web 端口。
+ *
+ * host 侧进程里 `DSH_WEB_URL` 通常没有设置，而 DSH 每次重启都换端口，
+ * 所以必须用注入到的 `webServer.port`，否则会打到旧端口上（表现为
+ * "fetch failed"）。这里存一份，由插件入口在拿到 webServer 后写入。
+ */
+let injectedPort: number | null = null
+
+/** 端口落盘文件名。 */
+const PORT_FILE = 'web-port.txt'
+
+/**
+ * 记录宿主实际的 Web 端口，并落盘。
+ *
+ * 落盘是为了跨重启：插件可能因为加载顺序被早于 webServer 的装配调用，
+ * 这时拿不到端口，只能靠上一次记录的值。
+ * @param port - 端口号；传入非正数时忽略。
+ */
+export function setMarketPort(port: number | undefined): void {
+  if (typeof port !== 'number' || !Number.isFinite(port) || port <= 0) return
+  injectedPort = port
+  try {
+    writeFileSync(join(dataDir(), PORT_FILE), String(port), 'utf8')
+  } catch {
+    // 落盘失败不影响本次运行。
+  }
+}
+
+/** 读取上次记录的端口。 */
+function storedPort(): number | null {
+  try {
+    const raw = readFileSync(join(dataDir(), PORT_FILE), 'utf8').trim()
+    const value = Number(raw)
+    return Number.isFinite(value) && value > 0 ? value : null
+  } catch {
+    return null
+  }
+}
 
 /** 读取市场根地址。 */
 export function baseUrl(): string {
   const fromEnv = process.env.DSH_WEB_URL
-  return typeof fromEnv === 'string' && fromEnv !== '' ? fromEnv.replace(/\/+$/, '') : FALLBACK_BASE
+  if (typeof fromEnv === 'string' && fromEnv !== '') return fromEnv.replace(/\/+$/, '')
+  if (injectedPort !== null) return `http://127.0.0.1:${injectedPort}`
+  const stored = storedPort()
+  if (stored !== null) return `http://127.0.0.1:${stored}`
+  return FALLBACK_BASE
 }
 
 /** 带超时的 fetch，避免市场无响应时把插件卡住。 */
@@ -48,9 +110,17 @@ export function createMarketClient(): MarketClient {
       }, 15000)
     },
     async fetchNotifications(): Promise<unknown> {
-      const res = await fetchWithTimeout(`${baseUrl()}/dsh-market/update-notifications`, {}, 10000)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      return await res.json()
+      const url = `${baseUrl()}/dsh-market/update-notifications`
+      try {
+        const res = await fetchWithTimeout(url, {}, 10000)
+        if (!res.ok) throw new Error(`HTTP ${res.status} @ ${url}`)
+        logInfo(`fetch ok @ ${url}`)
+        return await res.json()
+      } catch (error) {
+        const cause = (error as { cause?: { message?: string; code?: string } } | null)?.cause
+        logInfo(`fetch fail @ ${url} :: ${error instanceof Error ? error.message : String(error)} :: cause=${cause === undefined ? 'none' : JSON.stringify(cause)}`)
+        throw error
+      }
     },
   }
 }

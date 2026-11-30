@@ -100,7 +100,11 @@ export async function detect(client: MarketClient): Promise<Snapshot> {
   try {
     return parseNotifications(await client.fetchNotifications())
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    // 把底层原因一并带出来：undici 的 "fetch failed" 只是壳，
+    // 真正的失败原因在 cause 里（DNS、代理、连接被拒等）。
+    const cause = (error as { cause?: { message?: string; code?: string } } | null)?.cause
+    const detail = cause === undefined ? '' : ` (${cause.code ?? ''} ${cause.message ?? ''})`.trim()
+    const message = (error instanceof Error ? error.message : String(error)) + (detail === '' ? '' : ` ${detail}`)
     return { checkedAt: new Date().toISOString(), items: [], total: 0, error: message }
   }
 }

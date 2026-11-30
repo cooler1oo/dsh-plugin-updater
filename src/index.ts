@@ -10,7 +10,7 @@ import { UpdaterState } from './state.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { detect } from './detector.ts'
-import { baseUrl, createMarketClient, createUpdateApi } from './market.ts'
+import { baseUrl, createMarketClient, createUpdateApi, setMarketPort } from './market.ts'
 import { updateOne, needsRestart } from './updater.ts'
 import { appendEntry, createMemoryStore } from './history.ts'
 import { createHistoryStore, createStateStore } from './state-file.ts'
@@ -21,6 +21,8 @@ import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { reachedBroadcastTime } from './clock.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
+import { logInfo } from './log.ts'
+import { inActiveWindow } from './window.ts'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-plugin-updater'
@@ -30,18 +32,12 @@ export const inject = ['webServer']
 
 export { DEFAULT_CONFIG, normalizeConfig } from './config.ts'
 
-/**
- * 判断当前是否落在活动时段内。
- * @param window - 形如 `08:00-23:10` 的时段。
- * @param now - 当前时间。
- * @returns 是否应工作。
- */
-import { inActiveWindow } from './window.ts'
-
+/** 对外再导出活动时段判定，便于测试与排查。 */
 export { inActiveWindow }
 
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
+  logInfo('apply() entered')
   const resolved = normalizeConfig(config)
   const state = new UpdaterState(resolved)
   const market = createMarketClient()
@@ -105,7 +101,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   // 宿主的 Web 服务必须经 ctx.inject 回调取得；直接读 ctx.webServer 是 undefined。
   ctx.inject(['webServer'], (webCtx: unknown) => {
+    const ws = (webCtx as { webServer?: { port?: number } }).webServer
+    setMarketPort(ws?.port)
+    logInfo(`webServer injected, port=${String(ws?.port)}`)
     ;(webCtx as { effect(fn: () => () => void, label?: string): void }).effect(() => {
+      logInfo('registering routes')
     const dispose = mountRoutes(webCtx, state, {
       refresh: async () => {
         const snapshot = await detect(market)
@@ -140,6 +140,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       broadcastDates: async () => [formatDate(), ...listPendingDates()],
       setConfig: (patch) => { state.patchConfig(patch) },
     })
+    logInfo('routes mounted')
     return () => { dispose() }
     }, 'dsh-plugin-updater: routes')
   })
