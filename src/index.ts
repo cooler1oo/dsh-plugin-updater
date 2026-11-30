@@ -48,15 +48,9 @@ export const Config = z.object({
  * @param now - 当前时间。
  * @returns 是否应工作。
  */
-export function inActiveWindow(window: string, now: Date = new Date()): boolean {
-  const match = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(window.trim())
-  if (match === null) return true
-  const [, sh, sm, eh, em] = match
-  const start = Number(sh) * 60 + Number(sm)
-  const end = Number(eh) * 60 + Number(em)
-  const current = now.getHours() * 60 + now.getMinutes()
-  return start <= end ? current >= start && current < end : current >= start || current < end
-}
+import { inActiveWindow } from './window.ts'
+
+export { inActiveWindow }
 
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
