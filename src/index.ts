@@ -18,7 +18,8 @@ import { workspaceFile } from './profile-file.ts'
 import { applyExemption } from './exemption.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
-import { writeBroadcast, readBroadcast, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
+import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
+import { reachedBroadcastTime } from './clock.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
 
 /** Cordis 插件名。 */
@@ -191,8 +192,20 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   }, 'dsh-plugin-updater: scheduler')
 
   ctx.effect(() => {
-    void generateToday()
-    const timer = setInterval(() => { void generateToday() }, 60 * 60_000)
+    /**
+     * 播报每天只生成一次：到了配置的时刻、且当天还没有文件、也不在待补写里，
+     * 才生成。启动时若已过点而当天没写，同样补一次。
+     */
+    const maybeGenerateToday = async (): Promise<void> => {
+      const date = formatDate()
+      if (broadcastExists(date)) return
+      if (listPendingDates().includes(date)) return
+      if (!reachedBroadcastTime(state.config.broadcastTime)) return
+      await generateToday()
+    }
+
+    void maybeGenerateToday()
+    const timer = setInterval(() => { void maybeGenerateToday() }, 60_000)
     return () => { clearInterval(timer) }
   }, 'dsh-plugin-updater: broadcast')
 }

@@ -56,6 +56,16 @@ export function readBroadcast(date: string, filename: string): string | null {
   }
 }
 
+/**
+ * 某天的播报是否已经存在。
+ * @param date - 形如 `2026年11月30日`。
+ * @returns 有更新版或"当日无更新"版任一存在即为 true。
+ */
+export function broadcastExists(date: string): boolean {
+  if (readBroadcast(date, `${date}-插件更新播报.md`) !== null) return true
+  return readBroadcast(date, `${date}-插件更新播报（当日无更新内容）.md`) !== null
+}
+
 /** 待补写记录。 */
 interface PendingBroadcast {
   date: string
