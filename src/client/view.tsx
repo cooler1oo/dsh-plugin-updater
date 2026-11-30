@@ -1,55 +1,259 @@
 /**
  * 插件更新台的面板视图。
  *
- * 当前是 T1 骨架：显示从 host 读到的快照数字。后续工单会替换为完整的
- * 卡片 / 详情 / 配置 / 播报四块界面。
+ * 四块界面：概览卡片、可更新列表、配置面板、播报阅读。
  */
-import { useEffect, useState } from 'react'
-import type { Snapshot } from '../types.ts'
-import { fetchStatus } from './api.ts'
+import { useCallback, useEffect, useState } from 'react'
+import type { HistoryEntry } from '../history.ts'
+import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
+import { fetchStatus, fetchBroadcast, updatePlugin, rollbackPlugin, refresh, patchConfig } from './api.ts'
 
-/** 侧栏图标的落脚组件。 */
+/** 侧栏图标。 */
 export function UpdaterIcon(): JSX.Element {
   return <span title="插件更新台" style={{ fontSize: 15, lineHeight: 1 }}>⟳</span>
 }
 
+/** 顶部标签页。 */
+type Tab = 'overview' | 'list' | 'config' | 'news'
+
 /** 主面板。 */
 export function UpdaterPanel(): JSX.Element {
+  const [tab, setTab] = useState<Tab>('overview')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [config, setConfig] = useState<UpdaterConfig | null>(null)
+  const [history, setHistory] = useState<HistoryEntry[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [news, setNews] = useState<{ date: string; content: string } | null>(null)
 
-  useEffect(() => {
-    let alive = true
-    fetchStatus()
-      .then(result => { if (alive) setSnapshot(result.snapshot) })
-      .catch((cause: unknown) => { if (alive) setError(cause instanceof Error ? cause.message : String(cause)) })
-    return () => { alive = false }
+  const load = useCallback(async (): Promise<void> => {
+    try {
+      const data = await fetchStatus()
+      setSnapshot(data.snapshot)
+      setConfig(data.config)
+      setHistory(data.history ?? [])
+      setError(null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
   }, [])
 
-  if (error !== null) return <div className="upd-root upd-error">读取状态失败：{error}</div>
+  useEffect(() => { void load() }, [load])
 
-  const count = snapshot?.items.length ?? 0
+  const onUpdate = async (name: string): Promise<void> => {
+    setBusy(name)
+    try {
+      const res = await updatePlugin(name)
+      if (!res.ok) setError(res.message ?? '更新失败')
+      await load()
+    } finally { setBusy(null) }
+  }
+
+  const onRollback = async (name: string): Promise<void> => {
+    setBusy(name)
+    try {
+      const res = await rollbackPlugin(name)
+      if (!res.ok) setError(res.message ?? '回退失败')
+      await load()
+    } finally { setBusy(null) }
+  }
+
+  const onRefresh = async (): Promise<void> => {
+    setBusy('__refresh__')
+    try {
+      const res = await refresh()
+      setSnapshot(res.snapshot)
+    } finally { setBusy(null) }
+  }
+
+  const onChange = async (patch: Partial<UpdaterConfig>): Promise<void> => {
+    const res = await patchConfig(patch)
+    setConfig(res.config)
+  }
+
+  const onOpenNews = async (): Promise<void> => {
+    const data = await fetchBroadcast()
+    if (data === null) setError('还没有生成播报')
+    else { setNews(data); setTab('news') }
+  }
+
+  if (error !== null && snapshot === null) {
+    return <div className="upd-root upd-err">读取状态失败：{error}</div>
+  }
+
+  const items = snapshot?.items ?? []
+  const count = items.length
+
   return (
     <div className="upd-root">
-      <div className="upd-card">
-        <div className="upd-count">{count}</div>
-        <div>
-          <div className="upd-title">个插件可更新</div>
-          <div className="upd-sub">{snapshot === null ? '正在读取…' : `已扫描 ${snapshot.total} 个插件`}</div>
-        </div>
+      <div className="upd-head">
+        <span className="upd-title">插件更新台</span>
+        <button className="upd-btn" onClick={() => { void onRefresh() }} disabled={busy === '__refresh__'}>
+          {busy === '__refresh__' ? '检测中…' : '立即检测'}
+        </button>
       </div>
-      <div className="upd-list">
-        {(snapshot?.items ?? []).map(item => (
-          <div className="upd-row" key={item.name}>
-            <div>
-              <div className="upd-name">{item.name}</div>
-              <div className="upd-ver">{item.installed} → {item.target ?? '—'}</div>
-            </div>
-            {item.held ? <span className="upd-badge">暂缓</span> : null}
-          </div>
+
+      <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+        {TABS.map(([key, label]) => (
+          <button key={key} className="upd-btn"
+            style={tab === key ? { borderColor: '#ff3d6e', color: '#ff7a9c' } : undefined}
+            onClick={() => { setTab(key) }}>{label}</button>
         ))}
-        {snapshot !== null && count === 0 ? <div className="upd-muted">全部为最新版本</div> : null}
+      </div>
+
+      {tab === 'overview' ? (
+        <div className="upd-card">
+          <div className="upd-num">{count}</div>
+          <div className="upd-label">个插件可更新</div>
+          <div className="upd-label" style={{ marginTop: 8 }}>
+            共扫描 {snapshot?.total ?? 0} 个插件
+          </div>
+          {count === 0 ? <div className="upd-label" style={{ marginTop: 10 }}>全部为最新版本</div> : null}
+          <button className="upd-btn primary" style={{ marginTop: 12 }} onClick={() => { void onOpenNews() }}>
+            查看今日播报
+          </button>
+        </div>
+      ) : null}
+
+      {tab === 'list' ? (
+        <div>
+          <div className="upd-sec">可更新（{count}）</div>
+          {items.map(item => (
+            <ItemRow key={item.name} item={item} busy={busy === item.name}
+              onUpdate={onUpdate} onRollback={onRollback} />
+          ))}
+          {count === 0 ? <div className="upd-muted">没有可更新的插件</div> : null}
+          {history.length > 0 ? (
+            <>
+              <div className="upd-sec">最近记录</div>
+              {history.slice(0, 8).map((h, i) => (
+                <div className="upd-row" key={h.name + h.finishedAt + i}>
+                  <div>
+                    <div className="upd-name">{h.name}</div>
+                    <div className="upd-ver">{h.from} → {h.to} · {h.finishedAt.slice(5, 16).replace('T', ' ')}</div>
+                  </div>
+                  <span className={'upd-badge ' + (h.result === 'succeeded' ? 'ok' : 'err')}>
+                    {h.result === 'succeeded' ? '成功' : '失败'}
+                  </span>
+                </div>
+              ))}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tab === 'config' && config !== null ? (
+        <div>
+          <div className="upd-sec">基础设置</div>
+          <Toggle label="自动更新" hint="开启后检测到新版本会自行安装" value={config.autoUpdate}
+            onChange={(v) => { void onChange({ autoUpdate: v }) }} />
+          <NumberField label="检查间隔" hint="两次检查之间等待的分钟数" value={config.checkIntervalMinutes}
+            onChange={(v) => { void onChange({ checkIntervalMinutes: v }) }} />
+          <TextField label="活动时段" hint="该时段外不检查也不更新" value={config.activeWindow}
+            onChange={(v) => { void onChange({ activeWindow: v }) }} />
+
+          <div className="upd-sec">高级设置</div>
+          <Toggle label="允许自动重启 DSH" hint="部分插件被占用时只有重启才能替换" value={config.allowRestart}
+            onChange={(v) => { void onChange({ allowRestart: v }) }} />
+          <Toggle label="仅在无活跃会话时重启" hint="检测到有对话正在进行时跳过" value={config.restartWhenIdleOnly}
+            onChange={(v) => { void onChange({ restartWhenIdleOnly: v }) }} />
+          <Toggle label="重启时隐藏窗口" hint="尽量减少前台闪动" value={config.hideWindowOnRestart}
+            onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
+          <TextField label="播报生成时间" hint="每天在这个时刻撰写播报" value={config.broadcastTime}
+            onChange={(v) => { void onChange({ broadcastTime: v }) }} />
+          <TextField label="播报模型" hint="用于撰写播报的模型标识" value={config.broadcastModel}
+            onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+          <TextField label="思考强度" hint="撰写播报属于改写任务，低即可" value={config.broadcastReasoningEffort}
+            onChange={(v) => { void onChange({ broadcastReasoningEffort: v }) }} />
+          <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
+            onChange={(v) => { void onChange({ autoRollback: v }) }} />
+        </div>
+      ) : null}
+
+      {tab === 'news' ? (
+        news === null
+          ? <div className="upd-muted">还没有生成播报</div>
+          : <div className="upd-news">
+              {news.content.split('\n').map((line, i) => <NewsLine key={i} line={line} />)}
+            </div>
+      ) : null}
+    </div>
+  )
+}
+
+/** 标签页定义。 */
+const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], ['config', '设置'], ['news', '播报']]
+
+/** 一条可更新项。 */
+function ItemRow({ item, busy, onUpdate, onRollback }: {
+  item: UpdateItem
+  busy: boolean
+  onUpdate: (name: string) => Promise<void>
+  onRollback: (name: string) => Promise<void>
+}): JSX.Element {
+  return (
+    <div className="upd-row">
+      <div>
+        <div className="upd-name">{item.name}</div>
+        <div className="upd-ver"><b>{item.installed} → {item.target ?? '—'}</b></div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+        {item.held ? <span className="upd-badge warn">发布未满期</span> : null}
+        <button className="upd-btn" disabled={busy} onClick={() => { void onUpdate(item.name) }}>
+          {busy ? '处理中…' : '更新'}
+        </button>
+        <button className="upd-btn" disabled={busy} onClick={() => { void onRollback(item.name) }}>回退</button>
       </div>
     </div>
   )
+}
+
+/** 开关。 */
+function Toggle({ label, hint, value, onChange }: {
+  label: string; hint: string; value: boolean; onChange: (v: boolean) => void
+}): JSX.Element {
+  return (
+    <div className="upd-cfg">
+      <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
+      <div className={'upd-sw' + (value ? ' on' : '')} onClick={() => { onChange(!value) }} />
+    </div>
+  )
+}
+
+/** 数字输入。 */
+function NumberField({ label, hint, value, onChange }: {
+  label: string; hint: string; value: number; onChange: (v: number) => void
+}): JSX.Element {
+  return (
+    <div className="upd-cfg">
+      <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
+      <input className="upd-input" style={{ width: 80 }} type="number" value={value}
+        onChange={e => { onChange(Number(e.target.value)) }} />
+    </div>
+  )
+}
+
+/** 文本输入。 */
+function TextField({ label, hint, value, onChange }: {
+  label: string; hint: string; value: string; onChange: (v: string) => void
+}): JSX.Element {
+  return (
+    <div className="upd-cfg">
+      <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
+      <input className="upd-input" style={{ width: 160 }} value={value}
+        onChange={e => { onChange(e.target.value) }} />
+    </div>
+  )
+}
+
+/** 极简 Markdown 行渲染。 */
+function NewsLine({ line }: { line: string }): JSX.Element {
+  if (line.startsWith('#### ')) return <h4>{line.slice(5)}</h4>
+  if (line.startsWith('### ')) return <h3>{line.slice(4)}</h3>
+  if (line.startsWith('## ')) return <h2>{line.slice(3)}</h2>
+  if (line.startsWith('# ')) return <h1>{line.slice(2)}</h1>
+  if (line.startsWith('- ')) return <li>{line.slice(2)}</li>
+  if (line.trim() === '') return <div style={{ height: 6 }} />
+  if (line.startsWith('---')) return <hr style={{ border: 0, borderTop: '1px solid #1b3050', margin: '14px 0' }} />
+  return <p>{line}</p>
 }

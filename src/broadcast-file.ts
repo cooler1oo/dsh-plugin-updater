@@ -79,6 +79,11 @@ export function markPending(date: string, reason: string): void {
   writeFileSync(pendingPath(), JSON.stringify(list, null, 2) + '\n', 'utf8')
 }
 
+/** 列出全部待补写记录的日期。 */
+export function listPendingDates(): string[] {
+  return listPending().map(p => p.date)
+}
+
 /** 列出全部待补写记录。 */
 export function listPending(): PendingBroadcast[] {
   try {

@@ -1,7 +1,8 @@
 /**
  * 插件更新台 —— host 侧入口。
  *
- * 声明校验后的配置、挂载 HTTP 路由供前端读取状态，并按配置的间隔做定时检测。
+ * 负责把各个模块接在一起：检测 → 豁免 → 更新 → 记录 → 播报。
+ * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -9,15 +10,23 @@ import { UpdaterState } from './state.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { detect } from './detector.ts'
-import { createMarketClient } from './market.ts'
+import { createMarketClient, createUpdateApi } from './market.ts'
+import { updateOne, needsRestart } from './updater.ts'
+import { appendEntry, createMemoryStore } from './history.ts'
+import { createHistoryStore, createStateStore } from './state-file.ts'
+import { workspaceFile } from './profile-file.ts'
+import { applyExemption } from './exemption.ts'
+import { generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
+import { writeBroadcast, readBroadcast, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
+import { createLlmClient, findLlmService } from './llm.ts'
 
-/** Cordis 插件名，必须与 package.json `name` 和 cordis.patch.yml 一致。 */
+/** Cordis 插件名。 */
 export const name = 'dsh-plugin-updater'
 
 /** 依赖的宿主服务。 */
 export const inject = ['webServer']
 
-/** 用户可配置项；键名与 spec 的配置契约一致。 */
+/** 用户可配置项。 */
 export const Config = z.object({
   autoUpdate: z.boolean().default(true),
   checkIntervalMinutes: z.number().min(1).max(1440).default(10),
@@ -34,7 +43,7 @@ export const Config = z.object({
 })
 
 /**
- * 判断当前是否落在配置的活动时段内。
+ * 判断当前是否落在活动时段内。
  * @param window - 形如 `08:00-23:10` 的时段。
  * @param now - 当前时间。
  * @returns 是否应工作。
@@ -53,13 +62,86 @@ export function inActiveWindow(window: string, now: Date = new Date()): boolean 
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const resolved = Config(config ?? {}) as UpdaterConfig
   const state = new UpdaterState(resolved)
-  const client = createMarketClient()
+  const market = createMarketClient()
+  const updateApi = createUpdateApi()
+  const historyStore = createHistoryStore()
+  const restartStore = createStateStore()
+  const memoryHistory = createMemoryStore()
+
+  /** 更新一个插件并落历史。 */
+  const runUpdate = async (name: string): Promise<{ ok: boolean; message?: string }> => {
+    const item = state.snapshot.items.find(i => i.name === name)
+    if (item === undefined) return { ok: false, message: '该插件不在可更新列表中' }
+
+    if (item.held) {
+      const file = workspaceFile()
+      if (file !== null && item.target !== null) applyExemption(file, name, item.target)
+    }
+
+    const outcome = await updateOne(updateApi, item)
+    const entries = await appendEntry(historyStore, { ...outcome, trigger: 'manual' })
+    state.setHistory(entries)
+    await memoryHistory.save(entries)
+
+    if (outcome.result === 'failed' && needsRestart(outcome.failure)) {
+      await restartStore.save({
+        phase: 'pending', packageName: name, target: item.target ?? '',
+        attempts: 0, updatedAt: new Date().toISOString(),
+      })
+      return { ok: false, message: '插件被占用，已排入重启后更新队列' }
+    }
+    return outcome.result === 'succeeded'
+      ? { ok: true }
+      : { ok: false, message: outcome.failure?.message ?? '更新失败' }
+  }
+
+  /** 生成当天播报。 */
+  const generateToday = async (): Promise<{ ok: boolean; filename: string | null }> => {
+    const llmService = findLlmService(ctx)
+    if (llmService === null) return { ok: false, filename: null }
+    const llm = createLlmClient(llmService, {
+      provider: state.config.broadcastProvider,
+      model: state.config.broadcastModel,
+      reasoningEffort: state.config.broadcastReasoningEffort,
+    })
+    const date = formatDate()
+    const store = {
+      write: writeBroadcast, markPending, listPending: listPendingDates, clearPending,
+    }
+    const result = await generateWithRetry(llm, store, {
+      date,
+      updates: successesOn(state.history as never, date),
+      total: state.snapshot.total,
+      generatedAt: state.config.broadcastTime,
+      modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
+    })
+    return { ok: result.ok, filename: result.filename }
+  }
 
   ctx.effect(() => {
-    const dispose = mountRoutes(ctx as never, state, async () => {
-      const snapshot = await detect(client)
-      state.setSnapshot(snapshot)
-      return snapshot
+    const dispose = mountRoutes(ctx, state, {
+      refresh: async () => {
+        const snapshot = await detect(market)
+        state.setSnapshot(snapshot)
+        return snapshot
+      },
+      update: runUpdate,
+      rollback: async (name) => {
+        const res = await fetch(`${process.env.DSH_WEB_URL ?? ''}/dsh-market/api/v1/rollback`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name }),
+        })
+        return res.ok ? { ok: true } : { ok: false, message: `HTTP ${res.status}` }
+      },
+      history: async () => await historyStore.load(),
+      broadcast: async (date) => {
+        const target = date ?? formatDate()
+        const content = readBroadcast(target, `${target}-插件更新播报.md`)
+          ?? readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
+        return content === null ? null : { date: target, content }
+      },
+      broadcastDates: async () => [formatDate(), ...listPendingDates()],
+      setConfig: (patch) => { state.patchConfig(patch) },
     })
     return () => { dispose() }
   }, 'dsh-plugin-updater: routes')
@@ -67,10 +149,27 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   ctx.effect(() => {
     const tick = async (): Promise<void> => {
       if (!inActiveWindow(state.config.activeWindow)) return
-      state.setSnapshot(await detect(client))
+      const snapshot = await detect(market)
+      state.setSnapshot(snapshot)
+      if (state.config.autoUpdate) {
+        for (const item of snapshot.items) {
+          await runUpdate(item.name)
+        }
+      }
     }
+    void backfillPending(
+      { complete: async () => '' },
+      { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
+      (date) => ({ date, updates: [], total: 0, generatedAt: '', modelLabel: '' }),
+    ).catch(() => undefined)
     void tick()
     const timer = setInterval(() => { void tick() }, Math.max(1, state.config.checkIntervalMinutes) * 60_000)
     return () => { clearInterval(timer) }
   }, 'dsh-plugin-updater: scheduler')
+
+  ctx.effect(() => {
+    void generateToday()
+    const timer = setInterval(() => { void generateToday() }, 60 * 60_000)
+    return () => { clearInterval(timer) }
+  }, 'dsh-plugin-updater: broadcast')
 }

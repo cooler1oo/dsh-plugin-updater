@@ -4,8 +4,9 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Snapshot } from './types.ts'
+import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { UpdaterState } from './state.ts'
+import type { HistoryEntry } from './history.ts'
 
 /** 路由前缀。 */
 const HTTP_BASE = '/dsh-plugin-updater'
@@ -19,6 +20,24 @@ interface WebServer {
 /** 宿主上下文里我们用到的部分。 */
 interface HostCtx {
   webServer: WebServer
+}
+
+/** 路由依赖的行为。 */
+export interface RouteDeps {
+  /** 触发一次检测。 */
+  refresh: () => Promise<Snapshot>
+  /** 更新一个插件。 */
+  update: (name: string) => Promise<{ ok: boolean; message?: string }>
+  /** 回退一个插件。 */
+  rollback: (name: string) => Promise<{ ok: boolean; message?: string }>
+  /** 读取历史。 */
+  history: () => Promise<HistoryEntry[]>
+  /** 读取某天的播报。 */
+  broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
+  /** 列出可读的播报日期。 */
+  broadcastDates: () => Promise<string[]>
+  /** 更新配置。 */
+  setConfig: (patch: Partial<UpdaterConfig>) => void
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -40,39 +59,86 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
+/** 读取请求体为 JSON。 */
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(Buffer.from(chunk))
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+    return parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
 /**
  * 挂载全部路由。
  * @param rawCtx - 宿主上下文。
  * @param state - 插件状态。
- * @param refresh - 触发一次新的检测。
+ * @param deps - 路由依赖。
  * @returns 卸载函数。
  */
-export function mountRoutes(rawCtx: unknown, state: UpdaterState, refresh: () => Promise<Snapshot>): () => void {
+export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDeps): () => void {
   const ctx = rawCtx as HostCtx
   const disposers: Array<() => void> = []
 
-  disposers.push(ctx.webServer.register({
-    kind: 'exact',
-    path: `${HTTP_BASE}/status`,
-    handler: (req, res) => {
-      if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return }
-      if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
-      sendJson(res, 200, { snapshot: state.snapshot, config: state.config })
-    },
-  }))
+  /** 注册一个 GET 端点。 */
+  const get = (suffix: string, action: (query: URLSearchParams) => Promise<unknown> | unknown): void => {
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${HTTP_BASE}/${suffix}`,
+      handler: (req, res) => {
+        if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return }
+        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
+        const query = new URL(req.url ?? '/', `http://127.0.0.1:${ctx.webServer.port}`).searchParams
+        void Promise.resolve(action(query)).then(
+          body => { sendJson(res, 200, body) },
+          (error: unknown) => { sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) }) },
+        )
+      },
+    }))
+  }
 
-  disposers.push(ctx.webServer.register({
-    kind: 'exact',
-    path: `${HTTP_BASE}/refresh`,
-    handler: (req, res) => {
-      if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return }
-      if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
-      void refresh().then(
-        snapshot => { sendJson(res, 200, { snapshot }) },
-        (error: unknown) => { sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) }) },
-      )
-    },
-  }))
+  /** 注册一个 POST 端点。 */
+  const post = (suffix: string, action: (body: Record<string, unknown>) => Promise<unknown> | unknown): void => {
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${HTTP_BASE}/${suffix}`,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return }
+        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
+        try {
+          sendJson(res, 200, await action(await readBody(req)))
+        } catch (error) {
+          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }))
+  }
+
+  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history }))
+  post('refresh', async () => ({ snapshot: await deps.refresh() }))
+  post('update', async body => {
+    const name = typeof body.name === 'string' ? body.name : ''
+    if (name === '') return { ok: false, message: '缺少插件名' }
+    return await deps.update(name)
+  })
+  post('rollback', async body => {
+    const name = typeof body.name === 'string' ? body.name : ''
+    if (name === '') return { ok: false, message: '缺少插件名' }
+    return await deps.rollback(name)
+  })
+  get('history', async () => ({ entries: await deps.history() }))
+  get('broadcast', async query => {
+    const date = query.get('date') ?? undefined
+    return await deps.broadcast(date)
+  })
+  get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
+  post('config', async body => {
+    deps.setConfig(body as Partial<UpdaterConfig>)
+    return { ok: true, config: state.config }
+  })
 
   return () => { for (const dispose of disposers) dispose() }
 }
