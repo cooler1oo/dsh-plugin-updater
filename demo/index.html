@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>插件更新台 — 界面 Demo</title>
+<style>
+  :root {
+    --bg: #16181d; --bg-2: #1c1f25; --bg-3: #23262e; --bg-4: #2b2f38;
+    --text: #e7e9ee; --text-2: #9aa0ac; --text-3: #6b7280;
+    --border: #2e323b; --accent: #7aa2f7; --accent-2: #bb9af7;
+    --ok: #9ece6a; --warn: #e0af68; --err: #f7768e;
+    --radius: 10px; --shadow: 0 8px 24px rgba(0,0,0,.35);
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .lead { color: var(--text-2); margin: 0 0 22px; font-size: 13px; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:20px;
+    border-bottom:1px solid var(--border); padding-bottom:12px; }
+  .tab { padding:7px 14px; border-radius:8px; background:var(--bg-2); color:var(--text-2);
+    cursor:pointer; border:1px solid transparent; font-size:13px; }
+  .tab:hover { background:var(--bg-3); color:var(--text); }
+  .tab.on { background:var(--bg-4); color:var(--accent); border-color:var(--border); }
+  .panel { display:none; } .panel.on { display:block; animation: fade .18s ease; }
+  @keyframes fade { from { opacity:0; transform: translateY(3px);} to {opacity:1;transform:none;} }
+  .card { background:var(--bg-2); border:1px solid var(--border); border-radius:var(--radius); padding:18px 20px; }
+  .muted { color: var(--text-3); font-size:12px; }
+  .btn { padding:6px 13px; border-radius:7px; border:1px solid var(--border);
+    background:var(--bg-3); color:var(--text); cursor:pointer; font-size:13px; }
+  .btn:hover { background:var(--bg-4); }
+  .btn.primary { background:var(--accent); color:#101318; border-color:var(--accent); font-weight:600; }
+  .btn.primary:hover { filter:brightness(1.08); }
+  .btn.ghost { background:transparent; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px;
+    background:rgba(122,162,247,.15); color:var(--accent); }
+  .badge.warn { background:rgba(224,175,104,.15); color:var(--warn); }
+  .badge.ok { background:rgba(158,206,106,.15); color:var(--ok); }
+  .badge.err { background:rgba(247,118,142,.15); color:var(--err); }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:14px;
+    padding:13px 15px; background:var(--bg-3); border-radius:9px; }
+  .row + .row { margin-top:8px; }
+  .name { font-weight:600; font-size:13.5px; }
+  .ver { color:var(--text-2); font-size:12px; margin-top:2px; font-variant-numeric: tabular-nums; }
+  .kicker { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--text-3); margin-bottom:8px; }
+
+  /* 卡片视图 */
+  .plugcard { max-width:520px; background:var(--bg-2); border:1px solid var(--border);
+    border-radius:14px; overflow:hidden; box-shadow:var(--shadow); }
+  .plugcard-head { display:flex; align-items:center; gap:12px; padding:16px 18px;
+    border-bottom:1px solid var(--border); }
+  .logo { width:38px;height:38px;border-radius:10px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2)); color:#0d1016; font-size:19px; font-weight:700; }
+  .plugcard-body { padding:16px 18px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  .bignum { font-size:34px; font-weight:700; line-height:1; letter-spacing:-.02em; }
+  .bignum.zero { color:var(--ok); }
+  .plugcard-foot { padding:12px 18px; border-top:1px solid var(--border);
+    display:flex; justify-content:space-between; align-items:center; background:var(--bg); }
+
+  /* 配置 */
+  .cfg-group { margin-bottom:24px; }
+  .cfg-item { display:flex; align-items:center; justify-content:space-between; gap:20px;
+    padding:11px 0; border-bottom:1px solid var(--border); }
+  .cfg-item:last-child { border-bottom:none; }
+  .cfg-label { font-size:13px; }
+  .cfg-hint { color:var(--text-3); font-size:11.5px; margin-top:2px; }
+  input[type=text], input[type=number], select {
+    background:var(--bg-3); border:1px solid var(--border); color:var(--text);
+    padding:6px 10px; border-radius:7px; font-size:13px; min-width:150px; }
+  .switch { width:40px;height:22px;border-radius:999px;background:var(--bg-4);position:relative;cursor:pointer; }
+  .switch::after { content:''; position:absolute; top:2px; left:2px; width:18px;height:18px;
+    border-radius:50%; background:var(--text-3); transition:.16s; }
+  .switch.on { background:rgba(122,162,247,.35); }
+  .switch.on::after { left:20px; background:var(--accent); }
+
+  /* 播报 */
+  .toast { position:relative; max-width:400px; background:linear-gradient(135deg,var(--bg-3),var(--bg-2));
+    border:1px solid var(--border); border-radius:12px; padding:15px 17px; box-shadow:var(--shadow); cursor:pointer; }
+  .toast:hover { border-color:var(--accent); }
+  .toast-title { font-weight:600; margin-bottom:4px; }
+  .toast-meta { color:var(--text-2); font-size:12px; }
+  .news { margin-top:18px; background:var(--bg-2); border:1px solid var(--border);
+    border-radius:12px; padding:24px 28px; max-width:720px; }
+  .news h2 { font-size:17px; margin:0 0 4px; }
+  .news .date { color:var(--text-3); font-size:12px; margin-bottom:18px; }
+  .news h3 { font-size:14px; margin:20px 0 8px; color:var(--accent); }
+  .news p { margin:8px 0; color:var(--text); }
+  .news .term { background:rgba(187,154,247,.1); border-left:3px solid var(--accent-2);
+    padding:10px 14px; border-radius:0 7px 7px 0; margin:12px 0; font-size:12.5px; color:var(--text-2); }
+  .news .term b { color:var(--accent-2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>插件更新台 · 界面 Demo</h1>
+  <p class="lead">这是用假数据做出来的四个界面，用来确认风格与操作流程。数值和插件的名字都是模拟的。</p>
+
+  <div class="tabs">
+    <div class="tab on" data-p="card">① 插件卡片</div>
+    <div class="tab" data-p="detail">② 详情页</div>
+    <div class="tab" data-p="config">③ 配置面板</div>
+    <div class="tab" data-p="news">④ 播报推送与阅读</div>
+  </div>
+
+  <!-- ① 卡片 -->
+  <div class="panel on" id="p-card">
+    <div class="kicker">在 DSH 插件页看到的卡片</div>
+    <div class="plugcard">
+      <div class="plugcard-head">
+        <div class="logo">⟳</div>
+        <div>
+          <div style="font-weight:600">插件更新台</div>
+          <div class="muted">自动更新插件，每天给你一份中文播报</div>
+        </div>
+        <span class="badge ok" style="margin-left:auto">运行中</span>
+      </div>
+      <div class="plugcard-body">
+        <div>
+          <div class="bignum">3</div>
+          <div class="muted">个插件可更新</div>
+        </div>
+        <div style="text-align:right;color:var(--text-2);font-size:12px">
+          上次检查<br><span style="color:var(--text)">2 分钟前</span>
+        </div>
+      </div>
+      <div class="plugcard-foot">
+        <span class="muted">自动更新已开启 · 每天 23:10 生成播报</span>
+        <button class="btn primary">查看详情</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 详情页 -->
+  <div class="panel" id="p-detail">
+    <div class="kicker">点开卡片后看到的列表</div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <div><b>可更新的插件</b> <span class="muted">共 3 个</span></div>
+        <button class="btn primary">全部更新</button>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">billion-context</div>
+          <div class="ver">0.1.217 → 0.1.218 · 会话上下文压缩</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="badge warn">刚发布，需加豁免</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">dsh-cost-meter</div>
+          <div class="ver">1.9.98 → 1.9.100 · 统计每次对话的花费</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="badge warn">刚发布，需加豁免</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">dsh-mobile-plugin</div>
+          <div class="ver">0.5.145 → 0.5.146 · 手机端访问 DSH</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="badge">可直接更新</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div style="margin-top:22px">
+        <div class="kicker">更需要你注意的</div>
+        <div class="row">
+          <div>
+            <div class="name">某个插件正在使用中</div>
+            <div class="ver">需要重启 DSH 才能更新，会自动执行</div>
+          </div>
+          <span class="badge err">待重启</span>
+        </div>
+      </div>
+
+      <div style="margin-top:22px">
+        <div class="kicker">最近记录</div>
+        <div class="row">
+          <div>
+            <div class="name">dsh-synapse</div>
+            <div class="ver">0.5.11 → 0.5.13 · 今天 14:00</div>
+          </div>
+          <span class="badge ok">更新成功</span>
+        </div>
+        <div class="row">
+          <div>
+            <div class="name">@michengai/dsh-agency-agents</div>
+            <div class="ver">1.4.0 → 1.4.1 · 今天 14:47</div>
+          </div>
+          <span class="badge ok">更新成功</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 配置 -->
+  <div class="panel" id="p-config">
+    <div class="kicker">设置页</div>
+    <div class="card">
+      <div class="cfg-group">
+        <div style="font-weight:600;margin-bottom:6px">基础设置</div>
+        <div class="muted" style="margin-bottom:10px">平时只需要改这几项</div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">自动更新</div><div class="cfg-hint">开着就不用管，发现新版本会自动装</div></div>
+          <div class="switch on"></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">多久检查一次</div><div class="cfg-hint">数字越小越及时，也越费电</div></div>
+          <div><input type="number" value="10" style="width:90px"> <span class="muted">分钟</span></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">只在白天检查</div><div class="cfg-hint">这个时间段之外不检查、不更新</div></div>
+          <div><input type="text" value="08:00 - 23:10" style="width:150px"></div>
+        </div>
+      </div>
+
+      <div class="cfg-group" style="border-top:1px solid var(--border);padding-top:18px">
+        <div style="font-weight:600;margin-bottom:6px">高级设置</div>
+        <div class="muted" style="margin-bottom:10px">不确定就保持默认</div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">允许自动重启 DSH</div><div class="cfg-hint">有些插件必须重启才能更新</div></div>
+          <div class="switch on"></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">只在没有对话在跑时重启</div><div class="cfg-hint">避免打断你正在做的事</div></div>
+          <div class="switch on"></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">重启时隐藏窗口</div><div class="cfg-hint">减少窗口闪动</div></div>
+          <div class="switch on"></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">每天几点生成播报</div><div class="cfg-hint"></div></div>
+          <div><input type="text" value="23:10" style="width:110px"></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">用哪个模型写播报</div><div class="cfg-hint">默认用你当前的模型</div></div>
+          <div>
+            <select style="min-width:110px"><option>workbuddy</option></select>
+            <select style="min-width:140px;margin-left:6px"><option>hy4flash-free</option></select>
+          </div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">思考强度</div><div class="cfg-hint">写播报不需要深度思考，低就够了</div></div>
+          <div><select style="min-width:110px"><option>低（推荐）</option><option>中</option><option>高</option></select></div>
+        </div>
+        <div class="cfg-item">
+          <div><div class="cfg-label">出问题时自动回退</div><div class="cfg-hint">新版本装坏了自己退回去</div></div>
+          <div class="switch on"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 播报 -->
+  <div class="panel" id="p-news">
+    <div class="kicker">每天第一次打开 DSH 时弹出的提示</div>
+    <div class="toast">
+      <div class="toast-title">昨天的插件更新播报</div>
+      <div class="toast-meta">11月30日 · 更新了 3 个插件 · 点击查看</div>
+    </div>
+
+    <div class="kicker" style="margin-top:26px">点开之后看到的播报正文</div>
+    <div class="news">
+      <h2>11月30日 · 插件更新播报</h2>
+      <div class="date">今天更新了 3 个插件，都能正常用</div>
+
+      <h3>这次更新了什么</h3>
+      <p><b>billion-context</b> 升级到 0.1.218。它是管对话记忆的——你聊得再久，重要内容也不会被挤掉。这次是小修补。</p>
+      <p><b>dsh-cost-meter</b> 升级到 1.9.100。它统计你每次对话花了多少额度。这次改的是统计得更准。</p>
+      <p><b>dsh-mobile-plugin</b> 升级到 0.5.146。让你能用手机连上这个 DSH。这次修了手机端偶尔连不上的问题。</p>
+
+      <div class="term"><b>小知识：什么是"刚发布、需加豁免"？</b><br>
+      插件作者发布新版本后，DSH 默认会等一段时间才让你装，怕新版本有严重问题。这就是"发布年龄"。如果确认要立刻装，可以给这个版本"开个后门"——这就是豁免。插件会自动帮你开。</div>
+
+      <h3>你需要做什么</h3>
+      <p>什么都不用做。三个插件都已经装好了。</p>
+      <p style="color:var(--text-2);font-size:12.5px">不过 billion-context 和 dsh-cost-meter 是在重启 DSH 之后才生效的，你下次打开 DSH 时它们就已经是新的了。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  document.querySelectorAll('.tab').forEach(t => {
+    t.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'))
+      document.querySelectorAll('.panel').forEach(x => x.classList.remove('on'))
+      t.classList.add('on')
+      document.getElementById('p-' + t.dataset.p).classList.add('on')
+    })
+  })
+  document.querySelectorAll('.switch').forEach(s => {
+    s.addEventListener('click', () => s.classList.toggle('on'))
+  })
+</script>
+</body>
+</html>
