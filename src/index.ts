@@ -16,7 +16,8 @@ import { appendEntry, createMemoryStore } from './history.ts'
 import { createHistoryStore, createStateStore } from './state-file.ts'
 import { workspaceFile } from './profile-file.ts'
 import { applyExemption } from './exemption.ts'
-import { generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
+import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
+import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
 
@@ -43,6 +44,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const resolved = normalizeConfig(config)
   const state = new UpdaterState(resolved)
   const market = createMarketClient()
+  const changelog = createChangelogClient(baseUrl)
   const updateApi = createUpdateApi()
   const historyStore = createHistoryStore()
   const restartStore = createStateStore()
@@ -88,9 +90,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     const store = {
       write: writeBroadcast, markPending, listPending: listPendingDates, clearPending,
     }
+    const updates = successesOn(state.history as never, date)
+    // 先抓真实的提交说明：没有它，模型只能编造"改了什么"。
+    const notes = await collectNotes(changelog, updates)
     const result = await generateWithRetry(llm, store, {
-      date,
-      updates: successesOn(state.history as never, date),
+      date, updates, notes,
       total: state.snapshot.total,
       generatedAt: state.config.broadcastTime,
       modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
@@ -155,17 +159,28 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         model: state.config.broadcastModel,
         reasoningEffort: state.config.broadcastReasoningEffort,
       })
-      void backfillPending(
-        client,
-        { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
-        (date) => ({
-          date,
-          updates: successesOn(state.history as never, date),
-          total: state.snapshot.total,
-          generatedAt: state.config.broadcastTime,
-          modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
-        }),
-      ).catch(() => undefined)
+      void (async () => {
+        const pendingDates = listPendingDates()
+        if (pendingDates.length === 0) return
+        const notes: Record<string, string[]> = {}
+        for (const update of state.history) {
+          if (notes[update.name] === undefined) {
+            notes[update.name] = describeChangelog(await changelog.fetch(update.name, update.to))
+          }
+        }
+        await backfillPending(
+          client,
+          { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
+          (date) => ({
+            date,
+            updates: successesOn(state.history as never, date),
+            notes,
+            total: state.snapshot.total,
+            generatedAt: state.config.broadcastTime,
+            modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
+          }),
+        )
+      })().catch(() => undefined)
     }
     void tick()
     const timer = setInterval(() => { void tick() }, Math.max(1, state.config.checkIntervalMinutes) * 60_000)

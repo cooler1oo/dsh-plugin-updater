@@ -17,12 +17,23 @@ export interface LlmClient {
   complete(prompt: string): Promise<string>
 }
 
+/** 一条更新的事实：版本变化 + 真实的变更说明。 */
+export interface UpdateFact {
+  name: string
+  from: string
+  to: string
+  /** 该版本区间的真实提交说明；拿不到时为空数组。 */
+  notes: string[]
+}
+
 /** 播报输入：当天成功更新的记录。 */
 export interface BroadcastInput {
   /** 日期，形如 `2026年11月30日`。 */
   date: string
   /** 成功更新的条目。 */
   updates: UpdateOutcome[]
+  /** 每个插件的变更说明，按包名索引；缺失表示没有可用说明。 */
+  notes?: Record<string, string[]>
   /** 扫描的插件总数。 */
   total: number
   /** 生成的时刻。 */
@@ -37,20 +48,35 @@ export interface BroadcastInput {
  * @returns 提示词。
  */
 export function buildPrompt(input: BroadcastInput): string {
-  const lines = input.updates.map(u => `- ${u.name}: ${u.from} → ${u.to}`)
+  const lines: string[] = []
+  for (const u of input.updates) {
+    lines.push(`- ${u.name}: ${u.from} → ${u.to}`)
+    const notes = input.notes?.[u.name] ?? []
+    if (notes.length === 0) {
+      lines.push('  （没有拿到该版本的提交说明）')
+    } else {
+      lines.push('  （以下是该插件仓库最近的提交，不保证正好对应本次版本升级）')
+      for (const note of notes) lines.push(`  · ${note}`)
+    }
+  }
   return [
     '你是 DSH 插件的更新播报撰写者。读者是编程新手，但不是外行。',
     '',
     '写作要求：',
     '1. 只写"今天已经完成更新"的插件。不要写待办事项、失败项、下一步计划。',
-    '2. 每个插件必须列出具体改动（修了什么、加了什么），不要说"修复了若干问题"。',
-    '3. 每个插件后面加一句"对你的影响"，讲用户会观察到的现象。',
-    '4. 出现技术术语时解释机制，不要用比喻或哄小孩的语气。',
-    '5. 当天没有更新时，明确写"当日无插件更新"。',
+    '2. 每个插件下面列出真实的改动。改动只能来自我给你的提交说明，不许推测或编造。',
+    '   提交说明可能并不对应本次升级（我会标注），遇到这种情况只写版本变化，不要硬套。',
+    '   如果某个插件完全没有提交说明，就写"本次为版本更新，未获取到具体改动说明"。',
+    '3. 提交说明是开发者写的英文提交信息，请翻译成中文并说明它在功能上意味着什么；',
+    '   不要把提交原文直接贴出来，也不要逐条翻译报流水账，挑对用户有感知的几条讲。',
+    '   如果某条提交明显是"版本号提升"这类没有信息量的内容，直接略过。',
+    '4. 每个插件后面加一句"对你的影响"，讲用户会观察到的现象。',
+    '5. 出现技术术语时解释机制，不要用比喻或哄小孩的语气。',
+    '6. 当天没有更新时，明确写"当日无插件更新"。',
     '',
     `日期：${input.date}`,
     `已扫描插件数：${input.total}`,
-    `今日完成的更新：`,
+    '今日完成的更新（格式：插件: 版本变化，随后是该区间的提交说明）：',
     ...(lines.length > 0 ? lines : ['（无）']),
     '',
     '请输出 Markdown 正文，一级标题为"日期 · 插件更新播报"。',

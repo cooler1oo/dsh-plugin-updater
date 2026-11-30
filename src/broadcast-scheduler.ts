@@ -7,6 +7,8 @@
 import type { BroadcastInput, LlmClient } from './broadcast.ts'
 import { generateBroadcast, broadcastFileName } from './broadcast.ts'
 import type { UpdateOutcome } from './updater.ts'
+import type { ChangelogClient } from './changelog.ts'
+import { describeChangelog } from './changelog.ts'
 
 /** 注入点：播报文件存储。 */
 export interface BroadcastStore {
@@ -50,6 +52,7 @@ export async function generateWithRetry(
   input: BroadcastInput,
   retries = 2,
 ): Promise<GenerateResult> {
+  // 调用方可能没带变更说明；这里不补，补由上层负责，避免测试时产生隐藏的网络调用。
   const filename = broadcastFileName(input.date, input.updates.length > 0)
   let lastReason = ''
   for (let attempt = 1; attempt <= retries + 1; attempt += 1) {
@@ -92,6 +95,24 @@ export async function backfillPending(
  * @param date - 形如 `2026年11月30日` 的日期。
  * @returns 成功且属于当天的记录。
  */
+/**
+ * 为当天成功更新的插件抓取真实变更说明。
+ * @param client - changelog 客户端。
+ * @param updates - 当天成功的更新记录。
+ * @returns 按包名索引的说明；抓不到的条目为空数组。
+ */
+export async function collectNotes(
+  client: ChangelogClient,
+  updates: UpdateOutcome[],
+): Promise<Record<string, string[]>> {
+  const notes: Record<string, string[]> = {}
+  for (const update of updates) {
+    const result = await client.fetch(update.name, update.to)
+    notes[update.name] = describeChangelog(result)
+  }
+  return notes
+}
+
 export function successesOn(outcomes: UpdateOutcome[], date: string): UpdateOutcome[] {
   const match = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(date)
   if (match === null) return []

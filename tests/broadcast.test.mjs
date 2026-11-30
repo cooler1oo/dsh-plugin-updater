@@ -18,9 +18,10 @@ test('提示词禁止写待办与失败项', () => {
   assert.match(prompt, /不要写待办事项、失败项、下一步计划/)
 })
 
-test('提示词要求列出具体改动', () => {
+test('提示词要求列出具体改动且不许编造', () => {
   const prompt = buildPrompt(input)
-  assert.match(prompt, /必须列出具体改动/)
+  assert.match(prompt, /列出真实的改动/)
+  assert.match(prompt, /不许推测或编造/)
 })
 
 test('提示词要求解释术语而不是打比方', () => {
