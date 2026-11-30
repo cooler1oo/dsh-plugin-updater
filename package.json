@@ -36,8 +36,9 @@
   ],
   "scripts": {
     "build": "node build.mjs && tsc -p tsconfig.build.json",
+    "build:test": "node build-test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node build-test.mjs && node --test tests/",
     "check": "npm run typecheck && npm run test && npm run build"
   },
   "engines": {
