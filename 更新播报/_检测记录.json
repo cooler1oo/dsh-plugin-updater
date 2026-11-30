@@ -1,0 +1,35 @@
+{
+  "note": "原生插件页等价检测历史记录；held=发布年龄暂缓。更正：暂缓版本可通过原生插件页更新按钮成功更新，市场 API 拒绝不代表无法更新。",
+  "records": [
+    {
+      "checkedAt": "2026-11-30T14:39:00+08:00",
+      "source": "detect-updates.mjs → /dsh-market/update-notifications",
+      "updatable": 3,
+      "packages": [
+        {
+          "name": "@michengai/dsh-agency-agents",
+          "from": "1.4.0",
+          "to": "1.4.1",
+          "status": "held"
+        },
+        {
+          "name": "billion-context",
+          "from": "0.1.217",
+          "to": "0.1.218",
+          "status": "held"
+        },
+        {
+          "name": "dsh-cost-meter",
+          "from": "1.9.98",
+          "to": "1.9.100",
+          "status": "held"
+        }
+      ],
+      "correction": "2026-11-30 14:47 用户在原生插件页点击 @michengai/dsh-agency-agents 卡片的「更新到 1.4.1」按钮，成功更新；14:48 重新检测，updatable 从 3 降为 2。证明原生页通道可更新暂缓版本，市场 API 的 UPDATE_REJECTED 只代表那条路径不可用。",
+      "remainingUpdatable": [
+        "billion-context 0.1.217→0.1.218",
+        "dsh-cost-meter 1.9.98→1.9.100"
+      ]
+    }
+  ]
+}
