@@ -36,7 +36,8 @@
     "build:test": "node build-test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node build-test.mjs && node --test tests/",
-    "check": "npm run typecheck && npm run test && npm run build"
+    "check": "npm run typecheck && npm run test && npm run build",
+    "smoke": "node scripts/smoke.mjs && node scripts/smoke-strict.mjs"
   },
   "engines": {
     "node": "^22.19 || >=24",
