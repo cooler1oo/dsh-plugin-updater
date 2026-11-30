@@ -11,7 +11,7 @@ export interface StatusResponse {
 
 /** 请求 JSON。 */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/dsh-plugin-updater/${path}`, { cache: 'no-store', ...init })
+  const res = await fetch(`/plugins/dsh-plugin-updater/${path}`, { cache: 'no-store', ...init })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return await res.json() as T
 }

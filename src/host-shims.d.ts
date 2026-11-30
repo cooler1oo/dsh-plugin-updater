@@ -9,6 +9,8 @@ declare module '@deepseek-ai/cordis' {
   export interface Context {
     /** 注册随插件卸载而清理的副作用。 */
     effect(fn: () => (() => void) | void, label?: string): void
+    /** 获取宿主服务；服务就绪（或被替换）时回调，插件卸载时自动回退。 */
+    inject(deps: string[], fn: (ctx: never) => void): void
     /** 其它宿主服务按需访问。 */
     [key: string]: unknown
   }

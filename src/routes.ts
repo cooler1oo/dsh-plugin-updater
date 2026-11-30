@@ -8,8 +8,13 @@ import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
 
-/** 路由前缀。 */
-const HTTP_BASE = '/dsh-plugin-updater'
+/**
+ * 路由前缀。
+ *
+ * 必须是 `/plugins/<包名>`：DSH 的 Web 服务按这个约定给每个插件分配路径段，
+ * 用别的前缀注册的处理器不会出现在路由表里（实测返回 404）。
+ */
+const HTTP_BASE = '/plugins/dsh-plugin-updater'
 
 /** 宿主 webServer 服务的最小子集。 */
 interface WebServer {
