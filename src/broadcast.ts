@@ -65,6 +65,7 @@ export function buildPrompt(input: BroadcastInput): string {
  */
 export async function generateBroadcast(llm: LlmClient, input: BroadcastInput): Promise<string> {
   const body = await llm.complete(buildPrompt(input))
+  if (body.trim() === '') throw new Error('模型返回空内容')
   const meta = [
     '',
     '---',
