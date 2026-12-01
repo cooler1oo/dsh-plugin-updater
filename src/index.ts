@@ -9,18 +9,12 @@ import { normalizeConfig } from './config.ts'
 import { UpdaterState } from './state.ts'
 import type { UpdateOutcome } from './updater.ts'
 import type { UpdaterConfig } from './types.ts'
-import { directUpdate } from './pnpm-update.ts'
 import { mountRoutes } from './routes.ts'
-import { detect } from './detector.ts'
-import { baseUrl, createMarketClient, createUpdateApi, fetchInstalledVersions, fetchOperationState, setMarketPort, waitForMarketReady } from './market.ts'
-import { updateOne, needsRestart, isRetryable } from './updater.ts'
-import { appendEntry, createMemoryStore } from './history.ts'
-import type { Trigger } from './history.ts'
-import { createHistoryStore, createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
+import { baseUrl, setMarketPort } from './market.ts'
+import { needsRestart, isRetryable } from './updater.ts'
+import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
 import { judgePending } from './pending.ts'
 import { readConfigFile, writeConfigFile } from './config-file.ts'
-import { workspaceFile, profileDirs, readBundles, restoreBundles } from './profile-file.ts'
-import { applyExemption } from './exemption.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
@@ -29,7 +23,8 @@ import { createLlmClient, createCustomLlmClient, findLlmService, listModelProvid
 import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { MachineActions } from './restart-machine.ts'
-import { createHostActions } from './host-actions.ts'
+import { createAdapters } from './adapters.ts'
+import { createRunUpdate, STALE_PENDING_MS } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
@@ -38,14 +33,6 @@ export const name = 'dsh-plugin-updater'
 
 /** 依赖的宿主服务。 */
 export const inject = ['webServer']
-
-/**
- * 排队登记的存活上限。
- *
- * 市场把更新挂进队列后，等会话让出就会执行；但如果中途 DSH 重启过，
- * 那条操作记录随旧进程一起消失，登记会永远卡住后续更新。
- */
-const STALE_PENDING_MS = 6 * 60 * 60 * 1000
 
 export { DEFAULT_CONFIG, normalizeConfig } from './config.ts'
 
@@ -57,110 +44,17 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   logInfo('apply() entered')
   const resolved = normalizeConfig({ ...readConfigFile(), ...(config ?? {}) })
   const state = new UpdaterState(resolved)
-  const market = createMarketClient()
+  const adapters = createAdapters()
   const changelog = createChangelogClient(baseUrl)
-  const updateApi = createUpdateApi()
-  const historyStore = createHistoryStore()
   const restartStore = createStateStore()
-  const memoryHistory = createMemoryStore()
 
-  /**
-   * 更新一个插件并落历史。
-   *
-   * `halted` 表示本轮不该再继续尝试别的插件：市场同一时刻只允许一个更新
-   * 操作，硬着头皮往下点只会收到 OPERATION_BUSY，白记一堆失败。
-   */
-  const runUpdate = async (name: string, trigger: Trigger = 'manual'): Promise<{ ok: boolean; message?: string; halted?: boolean }> => {
-    const item = state.snapshot.items.find(i => i.name === name)
-    if (item === undefined) return { ok: false, message: '该插件不在可更新列表中' }
-
-    // 上一轮触发后市场还在排队：再点也是被拒，直接告诉用户等它。
-    // 但如果这条登记已经很旧（市场进程重启过、操作早就没了），就不再拦着。
-    const queued = readPending()
-    if (queued !== null) {
-      const ageMs = Date.now() - Date.parse(queued.since)
-      if (Number.isFinite(ageMs) && ageMs < STALE_PENDING_MS) {
-        return { ok: false, message: `${queued.name} 仍在排队（${queued.note}），等它完成后再更新其它插件`, halted: true }
-      }
-      logInfo(`排队登记已过期或时间戳损坏，丢弃：${queued.name}（${queued.since}）`)
-      clearPendingUpdate()
-    }
-
-    // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
-    // 以 UPDATE_REJECTED 拒绝；失败原因要落日志，不能再静默吞掉。
-    if (item.held && item.target !== null) {
-      const file = workspaceFile()
-      if (file === null) {
-        logInfo(`豁免跳过 ${name}@${item.target}：找不到 pnpm-workspace.yaml（候选 ${profileDirs().join(' | ')}）`)
-      } else {
-        const merged = applyExemption(file, name, item.target)
-        logInfo(`豁免 ${name}@${item.target}：changed=${String(merged.changed)}${merged.reason === undefined ? '' : ` reason=${merged.reason}`}`)
-      }
-    }
-
-    // 市场更新失败后会还原 package.json，却不还原它自己摘掉的 bundles：插件会
-    // 因此从"启用"变成"停用"。先留一份快照，失败后补回去。
-    const bundlesBefore = readBundles()
-    const outcome = await updateOne(updateApi, item)
-
-    // 市场把这次更新挂进 drain 队列等会话让出：这不是失败，也不能算完成。
-    // 记下操作 id，等下一个插件启动时再去看它到底有没有装成。
-    if (outcome.result === 'deferred') {
-      if (outcome.operationId !== undefined) {
-        writePending({
-          name, operationId: outcome.operationId,
-          from: outcome.from, to: outcome.to,
-          note: outcome.note ?? '', since: new Date().toISOString(),
-        })
-      }
-      logInfo(`排队 ${name}：${outcome.note ?? ''}`)
-      return { ok: true, message: outcome.note ?? '已排队，稍后自动执行', halted: true }
-    }
-
-    // 市场通道失败时改用 pnpm 直装：市场会把几乎整个 node_modules 重装一遍，
-    // 撞上被运行中进程占用的原生模块就改名失败；直装只动有变化的包。
-    let final: UpdateOutcome = outcome
-    // 市场说「没装」说明插件目录已被清空：此时 pnpm 直装只会撞上「目录不是空的」
-    // 再失败一次（os error 145），修复要交给市场重装或重启时的启动修复。
-    const missing = outcome.failure?.code?.includes('NOT_INSTALLED') === true
-    if (outcome.result === 'failed' && item.target !== null && !missing) {
-      const direct = await directUpdate(name, item.target)
-      logInfo(`pnpm 直装兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
-      if (direct.ok) {
-        final = {
-          name, from: outcome.from, to: item.target, result: 'succeeded',
-          note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
-          finishedAt: new Date().toISOString(),
-          ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
-        }
-      }
-    }
-
-    const entries = await appendEntry(historyStore, { ...final, trigger })
-    state.setHistory(entries)
-    await memoryHistory.save(entries)
-
-    // 需要重启才能继续的插件必须保持"停用"：占着文件的正是它自己，重新启用
-    // 等于把文件又锁上，重启后照样改不了名。
-    const pendingRestart = final.result === 'failed' && needsRestart(final.failure)
-    // 市场失败后会留下"插件被摘掉 bundles"的现场（表现为"停用"）：有用快照就补回去。
-    if (bundlesBefore !== null && restoreBundles(bundlesBefore, pendingRestart ? name : undefined)) {
-      logInfo(`补回被市场摘掉的 bundles：${name}`)
-    }
-
-    if (final.result === 'succeeded') {
-      // 快照里的这一项已经过时：不删掉，界面会一直显示「可更新」。
-      state.setSnapshot({ ...state.snapshot, items: state.snapshot.items.filter(entry => entry.name !== name) })
-      return final.note === undefined ? { ok: true } : { ok: true, message: final.note }
-    }
-    if (pendingRestart) {
-      await schedule(restartStore, name, item.target ?? '')
-      // halted：市场同一时刻只允许一个更新，后面的插件这轮不该再点。
-      return { ok: false, message: '插件被占用，已排入重启后更新队列', halted: true }
-    }
-    // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
-    return { ok: false, message: final.failure?.message ?? '更新失败', halted: isRetryable(final.failure) }
-  }
+  // 更新编排：走市场还是 pnpm、何时快照/恢复 bundles、何时排队重启、写什么历史
+  // 都收在 update-flow 里；这里只把生产环境的适配器与磁盘队列接进去。
+  const runUpdate = createRunUpdate({
+    state, ...adapters,
+    pending: { read: readPending, write: writePending, clear: clearPendingUpdate },
+    restart: { schedule: (name, target) => schedule(restartStore, name, target) },
+  })
 
   /**
    * 依次更新全部可更新插件。
@@ -232,7 +126,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       logInfo('registering routes')
     const dispose = mountRoutes(webCtx, state, {
       refresh: async () => {
-        const snapshot = await detect(market)
+        const snapshot = await adapters.market.detect()
         state.setSnapshot(snapshot)
         return snapshot
       },
@@ -245,17 +139,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (last?.operationId === undefined) {
           return { ok: false, message: '没有可供回退的恢复点' }
         }
-        const res = await fetch(`${baseUrl()}/dsh-market/api/v1/rollback`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ operationId: last.operationId }),
-        })
-        if (!res.ok) {
-          const body = await res.json().catch(() => null) as { error?: string } | null
-          return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
-        }
-        return { ok: true }
+        return await adapters.market.rollback(last.operationId)
       },
-      history: async () => await historyStore.load(),
+      history: async () => await adapters.history.load(),
       broadcast: async (date) => {
         const target = date ?? formatDate()
         const content = readBroadcast(target, `${target}-插件更新播报.md`)
@@ -282,25 +168,25 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
      */
     const resumeLastRestart = async (): Promise<void> => {
       // 启动瞬间宿主 HTTP 还没监听，先等它可用再续跑，否则整条链路第一轮必失败。
-      await waitForMarketReady()
+      await adapters.market.waitReady()
       const saved = await restartStore.load()
       if (saved === null) return
       if (!state.config.allowRestart) {
         logInfo(`重启后更新待办（${saved.packageName}@${saved.target}）：配置禁止自动重启，等你手动重启`)
         return
       }
-      const host = createHostActions()
+      const host = adapters.profile.hostActions()
       const actions: MachineActions = {
         ...host,
         // 续跑时的更新走同一条路径：市场失败仍有 pnpm 直装兜底。
         runUpdate: async (name: string) => {
           // 启动瞬间快照还是空的，先拉一次再更新，否则会被当成「不在可更新列表」。
           if (!state.snapshot.items.some((item) => item.name === name)) {
-            state.setSnapshot(await detect(market))
+            state.setSnapshot(await adapters.market.detect())
           }
           // 市场可能已经趁启动把事情做完：版本对上就算完成，别再去点一次。
           if (!state.snapshot.items.some((item) => item.name === name)) {
-            const installed = (await fetchInstalledVersions())?.[name] ?? null
+            const installed = (await adapters.market.installedVersions())?.[name] ?? null
             if (installed !== null && installed === saved.target) return { ok: true, message: '重启后已由市场装好' }
           }
           const result = await runUpdate(name, 'auto')
@@ -331,8 +217,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       const pending = readPending()
       if (pending === null) return
       try {
-        const op = await fetchOperationState(pending.operationId)
-        const installed = (await fetchInstalledVersions())?.[pending.name] ?? null
+        const op = await adapters.market.operationState(pending.operationId)
+        const installed = (await adapters.market.installedVersions())?.[pending.name] ?? null
         const verdict = judgePending({
           opState: op?.state ?? 'unknown',
           opFound: op !== null,
@@ -342,7 +228,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           staleMs: STALE_PENDING_MS,
         })
         if (verdict.kind === 'wait') return
-        const entries = await appendEntry(historyStore, verdict.kind === 'succeeded'
+        const entries = await adapters.history.append(verdict.kind === 'succeeded'
           ? {
               name: pending.name, from: pending.from, to: verdict.to, result: 'succeeded' as const,
               finishedAt: new Date().toISOString(), trigger: 'auto' as const,
@@ -353,7 +239,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
               finishedAt: new Date().toISOString(), trigger: 'auto' as const,
             })
         state.setHistory(entries)
-        await memoryHistory.save(entries)
         clearPendingUpdate()
         logInfo(`排队更新收尾 ${pending.name}：${verdict.kind}`)
       } catch (error) {
@@ -382,7 +267,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (!inActiveWindow(state.config.activeWindow)) return
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
-        const snapshot = await detect(market)
+        const snapshot = await adapters.market.detect()
         // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。
         if (snapshot.error === undefined || snapshot.error === '') {
           state.setSnapshot(snapshot)
@@ -452,11 +337,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     // 启动要做三件事：读回历史、等宿主 HTTP 就绪、再跑第一轮巡查。
     void (async () => {
       try {
-        state.setHistory(await historyStore.load())
+        state.setHistory(await adapters.history.load())
       } catch (error) {
         logError('load-history', error)
       }
-      await waitForMarketReady()
+      await adapters.market.waitReady()
       await tick()
     })().catch((error: unknown) => { logError('boot-tick', error) })
     const timer = setInterval(() => { void tick() }, Math.max(1, state.config.checkIntervalMinutes) * 60_000)

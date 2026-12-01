@@ -1,0 +1,130 @@
+/**
+ * 更新执行的外部依赖适配器。
+ *
+ * 把市场 HTTP、pnpm 直装、profile 文件与宿主动作、历史存储收成四个可注入
+ * 的接口：编排逻辑只依赖这些接口，测试用内存桩即可跑完整条更新链路。
+ */
+import type { Snapshot, UpdateItem } from './types.ts'
+import type { UpdateOutcome } from './updater.ts'
+import type { HistoryEntry } from './history.ts'
+import type { ConfigFile } from './exemption.ts'
+import type { MachineActions } from './restart-machine.ts'
+import { detect } from './detector.ts'
+import {
+  createMarketClient, createUpdateApi, fetchInstalledVersions,
+  fetchOperationState, rollbackOperation, waitForMarketReady,
+} from './market.ts'
+import { updateOne } from './updater.ts'
+import { directUpdate } from './pnpm-update.ts'
+import { readBundles, restoreBundles, workspaceFile, profileDirs } from './profile-file.ts'
+import { createHostActions, setPluginEnabled } from './host-actions.ts'
+import { appendEntry } from './history.ts'
+import { createHistoryStore } from './state-file.ts'
+
+/** 市场：检测、更新、操作状态、已装版本、回退。 */
+export interface MarketAdapter {
+  /** 跑一次检测。 */
+  detect(): Promise<Snapshot>
+  /** 触发一个插件的更新并等到终态。 */
+  update(item: UpdateItem): Promise<UpdateOutcome>
+  /** 查询一个市场操作的状态；操作已不存在时返回 null。 */
+  operationState(operationId: string): Promise<{ state: string; installedVersion?: string } | null>
+  /** 读取市场记录的已装版本表。 */
+  installedVersions(): Promise<Record<string, string> | null>
+  /** 等宿主 Web 服务就绪。 */
+  waitReady(): Promise<boolean>
+  /** 回退到某次更新前的恢复点。 */
+  rollback(operationId: string): Promise<{ ok: boolean; message?: string }>
+}
+
+/** pnpm 直装兜底。 */
+export interface PnpmAdapter {
+  /** 把包装到指定版本；包名与版本校验在真实实现里。 */
+  install(name: string, target: string): Promise<{ ok: boolean; detail: string }>
+}
+
+/** profile 文件与插件启停。 */
+export interface ProfileAdapter {
+  /** `pnpm-workspace.yaml` 的读写句柄（写发布年龄豁免）。 */
+  workspaceFile(): ConfigFile | null
+  /** 候选 profile 目录，用于失败时说明找过哪里。 */
+  profileDirs(): string[]
+  /** 读出 `dsh.profile.bundles`。 */
+  readBundles(): string[] | null
+  /** 补回被市场摘掉的 bundles。 */
+  restoreBundles(expected: string[], skip?: string): boolean
+  /** 启用插件。 */
+  enablePlugin(name: string): Promise<{ ok: boolean; message?: string }>
+  /** 停用插件。 */
+  disablePlugin(name: string): Promise<{ ok: boolean; message?: string }>
+  /** 重启链路需要的宿主动作（含启用插件）。 */
+  hostActions(): MachineActions
+}
+
+/** 更新历史。 */
+export interface HistoryAdapter {
+  /** 读全部历史。 */
+  load(): Promise<HistoryEntry[]>
+  /** 追加一条并落盘，返回新的完整列表。 */
+  append(entry: HistoryEntry): Promise<HistoryEntry[]>
+}
+
+/** 四类适配器的集合。 */
+export interface Adapters {
+  market: MarketAdapter
+  pnpm: PnpmAdapter
+  profile: ProfileAdapter
+  history: HistoryAdapter
+}
+
+/** 真实市场适配器：所有 HTTP 细节仍留在 market.ts / detector.ts / updater.ts。 */
+function createMarketAdapter(): MarketAdapter {
+  const client = createMarketClient()
+  const api = createUpdateApi()
+  return {
+    detect: () => detect(client),
+    update: (item) => updateOne(api, item),
+    operationState: (operationId) => fetchOperationState(operationId),
+    installedVersions: () => fetchInstalledVersions(),
+    waitReady: () => waitForMarketReady(),
+    rollback: (operationId) => rollbackOperation(operationId),
+  }
+}
+
+/** 真实 pnpm 适配器。 */
+function createPnpmAdapter(): PnpmAdapter {
+  return { install: (name, target) => directUpdate(name, target) }
+}
+
+/** 真实 profile 适配器。 */
+function createProfileAdapter(): ProfileAdapter {
+  const host = createHostActions()
+  return {
+    workspaceFile,
+    profileDirs,
+    readBundles,
+    restoreBundles,
+    enablePlugin: (name) => setPluginEnabled(name, true),
+    disablePlugin: (name) => setPluginEnabled(name, false),
+    hostActions: () => host,
+  }
+}
+
+/** 真实历史适配器。 */
+function createHistoryAdapter(): HistoryAdapter {
+  const store = createHistoryStore()
+  return {
+    load: () => store.load(),
+    append: (entry) => appendEntry(store, entry),
+  }
+}
+
+/** 构造生产环境使用的四类适配器。 */
+export function createAdapters(): Adapters {
+  return {
+    market: createMarketAdapter(),
+    pnpm: createPnpmAdapter(),
+    profile: createProfileAdapter(),
+    history: createHistoryAdapter(),
+  }
+}

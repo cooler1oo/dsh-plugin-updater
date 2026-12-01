@@ -221,6 +221,25 @@ export async function fetchOperationState(operationId: string): Promise<{ state:
   }
 }
 
+/**
+ * 回退到某次更新前的恢复点。
+ *
+ * 市场只对做过兼容性校验、留下恢复点的那次操作开放回退。
+ * @param operationId - 市场操作 id。
+ * @returns 是否成功。
+ */
+export async function rollbackOperation(operationId: string): Promise<{ ok: boolean; message?: string }> {
+  const res = await fetch(`${baseUrl()}/dsh-market/api/v1/rollback`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ operationId }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { error?: string } | null
+    return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
+  }
+  return { ok: true }
+}
+
 /** 读取市场记录的已装版本表；拿不到时返回 null。 */
 export async function fetchInstalledVersions(): Promise<Record<string, string> | null> {
   try {

@@ -69,12 +69,17 @@ async function startUpdate(name: string): Promise<{ ok: boolean; message?: strin
   return { ok: true }
 }
 
-/** 启用插件。 */
-async function enablePlugin(name: string): Promise<{ ok: boolean; message?: string }> {
+/**
+ * 启用或停用插件。
+ * @param name - 插件名。
+ * @param enabled - true 启用，false 停用。
+ * @returns 是否成功。
+ */
+export async function setPluginEnabled(name: string, enabled: boolean): Promise<{ ok: boolean; message?: string }> {
   const res = await fetch(`${baseUrl()}/dsh-market/toggle`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, enabled: true }),
+    body: JSON.stringify({ name, enabled }),
     signal: AbortSignal.timeout(30000),
   })
   if (!res.ok) {
@@ -92,6 +97,6 @@ export function createHostActions(): MachineActions {
     stopHost: killHost,
     relaunchHost: startHost,
     runUpdate: (name) => startUpdate(name),
-    enablePlugin: (name) => enablePlugin(name),
+    enablePlugin: (name) => setPluginEnabled(name, true),
   }
 }
