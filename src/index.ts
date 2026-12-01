@@ -14,10 +14,10 @@ import { baseUrl, setMarketPort } from './market.ts'
 import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
 import { drainState } from './pending.ts'
 import { createDeferredQueue, verdict } from './deferred.ts'
-import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
+import { collectNotes, generateWithRetry, backfillPending, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
-import { reachedBroadcastTime } from './clock.ts'
+import { createDailyBroadcast } from './daily-broadcast.ts'
 import { createLlmClient, createCustomLlmClient, findLlmService, listModelProviders } from './llm.ts'
 import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
@@ -97,18 +97,29 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     ? `自定义 / ${state.config.broadcastModel}`
     : `${state.config.broadcastProvider} / ${state.config.broadcastModel}`).trim()
 
+  /**
+   * 每日播报规则：今天该不该写、哪天要补写、何时算写完，都收在 daily-broadcast 里；
+   * 这里只把磁盘读写与配置接进去。
+   */
+  const daily = createDailyBroadcast({
+    exists: broadcastExists,
+    pending: listPendingDates,
+    markDone: clearPending,
+    time: () => state.config.broadcastTime,
+  })
+  const broadcastStore = {
+    write: writeBroadcast, markPending, listPending: listPendingDates, clearPending: daily.markDone,
+  }
+
   /** 生成当天播报。 */
   const generateToday = async (): Promise<{ ok: boolean; filename: string | null }> => {
     const llm = llmFor()
     if (llm === null) return { ok: false, filename: null }
-    const date = formatDate()
-    const store = {
-      write: writeBroadcast, markPending, listPending: listPendingDates, clearPending,
-    }
+    const date = daily.today()
     const updates = successesOn(state.history as never, date)
     // 先抓真实的提交说明：没有它，模型只能编造"改了什么"。
     const notes = await collectNotes(changelog, updates)
-    const result = await generateWithRetry(llm, store, {
+    const result = await generateWithRetry(llm, broadcastStore, {
       date, updates, notes,
       total: state.snapshot.total,
       generatedAt: state.config.broadcastTime,
@@ -143,12 +154,12 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       },
       history: async () => await adapters.history.load(),
       broadcast: async (date) => {
-        const target = date ?? formatDate()
+        const target = date ?? daily.today()
         const content = readBroadcast(target, `${target}-插件更新播报.md`)
           ?? readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
         return content === null ? null : { date: target, content }
       },
-      broadcastDates: async () => [formatDate(), ...listPendingDates()],
+      broadcastDates: async () => [daily.today(), ...daily.pendingBackfill()],
       logs: async () => readLogTail(200),
       models: async () => await listModelProviders(findLlmService(ctx)),
       setConfig: (patch) => { state.setConfig(configStore.patch(patch)) },
@@ -303,8 +314,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     const backfillClient = llmFor()
     if (backfillClient !== null) {
       void (async () => {
-        const pendingDates = listPendingDates()
-        if (pendingDates.length === 0) return
+        if (daily.pendingBackfill().length === 0) return
         const notes: Record<string, string[]> = {}
         for (const update of state.history) {
           if (notes[update.name] === undefined) {
@@ -313,7 +323,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         }
         await backfillPending(
           backfillClient,
-          { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
+          broadcastStore,
           (date) => ({
             date,
             updates: successesOn(state.history as never, date),
@@ -342,16 +352,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   }, 'dsh-plugin-updater: scheduler')
 
   ctx.effect(() => {
-    /**
-     * 播报每天只生成一次：到了配置的时刻、且当天还没有文件、也不在待补写里，
-     * 才生成。启动时若已过点而当天没写，同样补一次。
-     */
+    /** 「今天该不该写」由 daily-broadcast 判定；这里只按时触发，启动时已过点且没写同样会写。 */
     const maybeGenerateToday = async (): Promise<void> => {
       try {
-        const date = formatDate()
-        if (broadcastExists(date)) return
-        if (listPendingDates().includes(date)) return
-        if (!reachedBroadcastTime(state.config.broadcastTime)) return
+        if (!daily.shouldRun()) return
         await generateToday()
       } catch {
         // 生成失败交给 generateWithRetry 的待补写机制，不向外抛。
