@@ -5,7 +5,7 @@
  * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { normalizeConfig } from './config.ts'
+import { ConfigStore } from './config.ts'
 import { UpdaterState } from './state.ts'
 import type { UpdateOutcome } from './updater.ts'
 import type { UpdaterConfig } from './types.ts'
@@ -14,7 +14,6 @@ import { baseUrl, setMarketPort } from './market.ts'
 import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
 import { drainState } from './pending.ts'
 import { createDeferredQueue, verdict } from './deferred.ts'
-import { readConfigFile, writeConfigFile } from './config-file.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
@@ -42,8 +41,8 @@ export { inActiveWindow }
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   logInfo('apply() entered')
-  const resolved = normalizeConfig({ ...readConfigFile(), ...(config ?? {}) })
-  const state = new UpdaterState(resolved)
+  const configStore = new ConfigStore()
+  const state = new UpdaterState(configStore.load(config))
   const adapters = createAdapters()
   const changelog = createChangelogClient(baseUrl)
   const restartStore = createStateStore()
@@ -152,7 +151,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       broadcastDates: async () => [formatDate(), ...listPendingDates()],
       logs: async () => readLogTail(200),
       models: async () => await listModelProviders(findLlmService(ctx)),
-      setConfig: (patch) => { state.patchConfig(normalizeConfig({ ...state.config, ...patch })); writeConfigFile(state.config) },
+      setConfig: (patch) => { state.setConfig(configStore.patch(patch)) },
     })
     logInfo('routes mounted')
     return () => { dispose() }

@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { inActiveWindow } from '../lib/test/window.js'
+import { DEFAULT_CONFIG, normalizeConfig } from '../lib/test/config.js'
 
 test('活动时段内返回 true', () => {
   assert.equal(inActiveWindow('08:00-23:10', new Date(2026, 10, 30, 12, 0)), true)
@@ -25,4 +26,51 @@ test('跨午夜时段正确处理', () => {
 
 test('格式非法时按全天放行，避免误停', () => {
   assert.equal(inActiveWindow('乱写', new Date(2026, 10, 30, 3, 0)), true)
+})
+
+/** 默认配置的每一项都必须与约定一致。 */
+test('默认配置与约定一致', () => {
+  assert.deepEqual(DEFAULT_CONFIG, {
+    autoUpdate: true,
+    checkIntervalMinutes: 10,
+    activeWindow: '08:00-23:10',
+    allowRestart: true,
+    restartWhenIdleOnly: true,
+    hideWindowOnRestart: true,
+    broadcastTime: '23:10',
+    broadcastProvider: '',
+    broadcastModel: '',
+    broadcastCustomBaseUrl: '',
+    broadcastCustomApiKey: '',
+    broadcastReasoningEffort: 'low',
+    autoRollback: true,
+    notifyMode: 'banner',
+  })
+})
+
+test('normalizeConfig 缺失项落回默认值', () => {
+  assert.deepEqual(normalizeConfig({ checkIntervalMinutes: 30 }), { ...DEFAULT_CONFIG, checkIntervalMinutes: 30 })
+})
+
+test('normalizeConfig 接受非对象输入', () => {
+  assert.deepEqual(normalizeConfig(null), DEFAULT_CONFIG)
+  assert.deepEqual(normalizeConfig('乱写'), DEFAULT_CONFIG)
+})
+
+test('normalizeConfig 拒绝非法类型，逐项落回默认值', () => {
+  const config = normalizeConfig({
+    autoUpdate: 'yes', checkIntervalMinutes: 'abc', activeWindow: 5,
+    broadcastModel: null, notifyMode: 'loud',
+  })
+  assert.deepEqual(config, DEFAULT_CONFIG)
+})
+
+test('normalizeConfig 把检查间隔夹进 1..1440 并取整', () => {
+  assert.equal(normalizeConfig({ checkIntervalMinutes: 0 }).checkIntervalMinutes, 1)
+  assert.equal(normalizeConfig({ checkIntervalMinutes: 99999 }).checkIntervalMinutes, 1440)
+  assert.equal(normalizeConfig({ checkIntervalMinutes: 12.6 }).checkIntervalMinutes, 13)
+})
+
+test('normalizeConfig 忽略未知字段', () => {
+  assert.equal('bogusKey' in normalizeConfig({ bogusKey: 1 }), false)
 })

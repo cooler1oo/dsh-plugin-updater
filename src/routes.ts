@@ -4,7 +4,7 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Snapshot, UpdaterConfig } from './types.ts'
+import type { Snapshot } from './types.ts'
 import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
@@ -57,8 +57,8 @@ export interface RouteDeps {
   logs: () => Promise<string[]>
   /** 列出宿主当前可用的模型提供商与模型。 */
   models: () => Promise<ProviderCatalog[]>
-  /** 更新配置。 */
-  setConfig: (patch: Partial<UpdaterConfig>) => void
+  /** 更新配置；取值规则由配置 store 统一校验。 */
+  setConfig: (patch: unknown) => void
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -163,7 +163,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   get('logs', async () => ({ lines: await deps.logs() }))
   get('models', async () => ({ providers: await deps.models() }))
   post('config', async body => {
-    deps.setConfig(body as Partial<UpdaterConfig>)
+    deps.setConfig(body)
     return { ok: true, config: state.config }
   })
 

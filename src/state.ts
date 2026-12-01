@@ -34,8 +34,8 @@ export class UpdaterState {
   /** 替换历史记录。 */
   setHistory(entries: HistoryEntry[]): void { this.#history = entries }
 
-  /** 合并配置变更。 */
-  patchConfig(patch: Partial<UpdaterConfig>): void {
-    this.#config = { ...this.#config, ...patch } as UpdaterConfig
+  /** 替换当前配置（由配置 store 校验并落盘后写入）。 */
+  setConfig(next: UpdaterConfig): void {
+    this.#config = next
   }
 }

@@ -28,22 +28,5 @@ export interface Snapshot {
   error?: string
 }
 
-/** 配置项（与 spec 的基础组 / 高级组对应）。 */
-export interface UpdaterConfig {
-  autoUpdate: boolean
-  checkIntervalMinutes: number
-  activeWindow: string
-  allowRestart: boolean
-  restartWhenIdleOnly: boolean
-  hideWindowOnRestart: boolean
-  broadcastTime: string
-  broadcastProvider: string
-  broadcastModel: string
-  /** 自定义接口地址（OpenAI 兼容的 base URL）。 */
-  broadcastCustomBaseUrl: string
-  /** 自定义接口密钥；只存本机配置文件。 */
-  broadcastCustomApiKey: string
-  broadcastReasoningEffort: string
-  autoRollback: boolean
-  notifyMode: 'banner' | 'silent'
-}
+/** 配置项类型由 config.ts 的字段表推导，避免两处维护。 */
+export type { UpdaterConfig } from './config.ts'

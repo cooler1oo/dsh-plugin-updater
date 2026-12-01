@@ -1,0 +1,96 @@
+/**
+ * 配置 store：默认值、读写盘、非法输入被拒。
+ *
+ * 磁盘格式是旧配置的兼容契约：结构、缩进、结尾换行都不能变。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ConfigStore, DEFAULT_CONFIG } from '../lib/test/config.js'
+
+/** 建一个隔离的数据目录并切过去。 */
+function freshDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'upd-store-'))
+  process.env.DSH_PLUGIN_DATA_DIR = dir
+  return dir
+}
+
+/** 按旧格式（2 空格缩进 + 结尾换行）序列化。 */
+function oldFormat(config) {
+  return JSON.stringify(config, null, 2) + '\n'
+}
+
+test('没有配置文件时 load 得到默认值', () => {
+  freshDir()
+  assert.deepEqual(new ConfigStore().load(), DEFAULT_CONFIG)
+})
+
+test('配置文件损坏时 load 退回默认值', () => {
+  const dir = freshDir()
+  writeFileSync(join(dir, 'config.json'), '{not json', 'utf8')
+  assert.deepEqual(new ConfigStore().load(), DEFAULT_CONFIG)
+})
+
+test('load 先读盘，再用启动参数覆盖，其余项仍取磁盘值', () => {
+  const dir = freshDir()
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoUpdate: false, checkIntervalMinutes: 30 }), 'utf8')
+  const config = new ConfigStore().load({ checkIntervalMinutes: 5 })
+  assert.equal(config.autoUpdate, false)
+  assert.equal(config.checkIntervalMinutes, 5)
+  assert.equal(config.broadcastTime, DEFAULT_CONFIG.broadcastTime)
+})
+
+test('patch 合并变更、返回完整配置，并按旧格式落盘', () => {
+  const dir = freshDir()
+  const store = new ConfigStore()
+  store.load()
+  const next = store.patch({ autoUpdate: false, broadcastModel: 'demo-model' })
+  assert.equal(next.autoUpdate, false)
+  assert.equal(next.broadcastModel, 'demo-model')
+  assert.equal(next.checkIntervalMinutes, DEFAULT_CONFIG.checkIntervalMinutes)
+  assert.equal(
+    readFileSync(join(dir, 'config.json'), 'utf8'),
+    oldFormat({ ...DEFAULT_CONFIG, autoUpdate: false, broadcastModel: 'demo-model' }),
+  )
+})
+
+test('patch 拒绝非法值：保留当前值，未知字段丢弃', () => {
+  const dir = freshDir()
+  const store = new ConfigStore()
+  store.load()
+  store.patch({ allowRestart: false, activeWindow: '09:00-18:00' })
+  const next = store.patch({
+    allowRestart: 'yes', checkIntervalMinutes: 'abc', activeWindow: 5,
+    notifyMode: 'loud', broadcastModel: null, bogusKey: 1,
+  })
+  assert.equal(next.allowRestart, false)
+  assert.equal(next.checkIntervalMinutes, DEFAULT_CONFIG.checkIntervalMinutes)
+  assert.equal(next.activeWindow, '09:00-18:00')
+  assert.equal(next.notifyMode, 'banner')
+  assert.equal(next.broadcastModel, '')
+  assert.equal('bogusKey' in next, false)
+  assert.equal(readFileSync(join(dir, 'config.json'), 'utf8'), oldFormat(next))
+})
+
+test('patch 把检查间隔夹进 1..1440', () => {
+  freshDir()
+  const store = new ConfigStore()
+  store.load()
+  assert.equal(store.patch({ checkIntervalMinutes: 0 }).checkIntervalMinutes, 1)
+  assert.equal(store.patch({ checkIntervalMinutes: 99999 }).checkIntervalMinutes, 1440)
+  assert.equal(store.patch({ checkIntervalMinutes: 12.6 }).checkIntervalMinutes, 13)
+})
+
+test('写出的文件只含配置字段，旧盘里的多余字段不再回写', () => {
+  const dir = freshDir()
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoUpdate: false, legacyField: 'x' }), 'utf8')
+  const store = new ConfigStore()
+  store.load()
+  store.patch({ broadcastModel: 'm' })
+  const saved = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'))
+  assert.deepEqual(Object.keys(saved).sort(), Object.keys(DEFAULT_CONFIG).sort())
+  assert.equal(saved.autoUpdate, false)
+  assert.equal(saved.broadcastModel, 'm')
+})
