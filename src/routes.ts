@@ -112,6 +112,15 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDeps): () => void {
   const ctx = rawCtx as HostCtx
   const disposers: Array<() => void> = []
+  // 端口在这里读一次就记住：注入回调返回之后，宿主可能让 ctx.webServer 抛错，
+  // 请求阶段再访问会让整个请求以 400 收场（宿主只回一个空 400）。
+  const port = ctx.webServer.port
+
+  /** 请求阶段出错时回 500，绝不让异常逃到宿主（宿主会把空响应写成 400）。 */
+  const fail = (res: ServerResponse, error: unknown): void => {
+    if (res.headersSent) { res.destroy(); return }
+    sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+  }
 
   /** 注册一个 GET 端点。 */
   const get = (suffix: string, action: (query: URLSearchParams) => Promise<unknown> | unknown): void => {
@@ -119,13 +128,15 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
       kind: 'exact',
       path: `${HTTP_BASE}/${suffix}`,
       handler: (req, res) => {
-        if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return }
-        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
-        const query = new URL(req.url ?? '/', `http://127.0.0.1:${ctx.webServer.port}`).searchParams
-        void Promise.resolve(action(query)).then(
-          body => { sendJson(res, 200, body) },
-          (error: unknown) => { sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) }) },
-        )
+        try {
+          if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return }
+          if (!isTrustedRequest(req, port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
+          const query = new URL(req.url ?? '/', `http://127.0.0.1:${port}`).searchParams
+          void Promise.resolve(action(query)).then(
+            body => { try { sendJson(res, 200, body) } catch (error) { fail(res, error) } },
+            (error: unknown) => { fail(res, error) },
+          )
+        } catch (error) { fail(res, error) }
       },
     }))
   }
@@ -136,12 +147,12 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
       kind: 'exact',
       path: `${HTTP_BASE}/${suffix}`,
       handler: async (req, res) => {
-        if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return }
-        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
         try {
+          if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return }
+          if (!isTrustedRequest(req, port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
           sendJson(res, 200, await action(await readBody(req)))
         } catch (error) {
-          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+          fail(res, error)
         }
       },
     }))
