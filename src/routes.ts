@@ -42,6 +42,8 @@ export interface RouteDeps {
   refresh: () => Promise<Snapshot>
   /** 更新一个插件。 */
   update: (name: string) => Promise<{ ok: boolean; message?: string; halted?: boolean }>
+  /** 依次更新全部可更新插件。 */
+  updateAll: () => Promise<{ ok: boolean; done: number; message?: string }>
   /** 回退一个插件。 */
   rollback: (name: string) => Promise<{ ok: boolean; message?: string }>
   /** 读取历史。 */
@@ -140,6 +142,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     if (name === '') return { ok: false, message: '缺少插件名' }
     return await deps.update(name)
   })
+  post('update-all', async () => await deps.updateAll())
   post('rollback', async body => {
     const name = typeof body.name === 'string' ? body.name : ''
     if (name === '') return { ok: false, message: '缺少插件名' }

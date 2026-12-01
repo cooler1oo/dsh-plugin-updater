@@ -35,6 +35,11 @@ export async function updatePlugin(name: string): Promise<{ ok: boolean; message
   })
 }
 
+/** 依次更新全部可更新插件。 */
+export async function updateAll(): Promise<{ ok: boolean; done: number; message?: string }> {
+  return await request('update-all', { method: 'POST' })
+}
+
 /** 回退一个插件。 */
 export async function rollbackPlugin(name: string): Promise<{ ok: boolean; message?: string }> {
   return await request('rollback', {

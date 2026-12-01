@@ -106,6 +106,25 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     return { ok: false, message: outcome.failure?.message ?? '更新失败', halted: isRetryable(outcome.failure) }
   }
 
+  /**
+   * 依次更新全部可更新插件。
+   *
+   * 必须串行：市场同一时刻只允许一个更新操作，并发提交只会互相打断。
+   * 一旦某个插件被排进队列或被市场拒绝，后面的再点也没有意义，直接停。
+   */
+  const runUpdateAll = async (): Promise<{ ok: boolean; done: number; message?: string }> => {
+    const items = [...state.snapshot.items]
+    let done = 0
+    for (const item of items) {
+      const result = await runUpdate(item.name)
+      if (result.halted === true) {
+        return { ok: done > 0, done, message: result.message }
+      }
+      if (result.ok) done += 1
+    }
+    return { ok: true, done }
+  }
+
   /** 生成当天播报。 */
   const generateToday = async (): Promise<{ ok: boolean; filename: string | null }> => {
     const llmService = findLlmService(ctx)
@@ -145,6 +164,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         return snapshot
       },
       update: runUpdate,
+      updateAll: runUpdateAll,
       rollback: async (name) => {
         // 回退按 operationId 定位：市场只对做过兼容性校验、留下恢复点的那次
         // 操作开放回退。找不到记录就说明没有可回退的恢复点。

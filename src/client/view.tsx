@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
-import { fetchStatus, fetchBroadcast, fetchLogs, updatePlugin, rollbackPlugin, refresh, patchConfig } from './api.ts'
+import { fetchStatus, fetchBroadcast, fetchLogs, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig } from './api.ts'
 
 /** 侧栏图标。 */
 export function UpdaterIcon(): JSX.Element {
@@ -52,6 +52,17 @@ export function UpdaterPanel(): JSX.Element {
       const res = await updatePlugin(name)
       if (!res.ok) setError(res.message ?? '更新失败')
       await load()
+    } finally { setBusy(null) }
+  }
+
+  const onUpdateAll = async (): Promise<void> => {
+    setBusy('__all__')
+    try {
+      const res = await updateAll()
+      if (res.message !== undefined && res.message !== '') setError(res.message)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
   }
 
@@ -132,9 +143,15 @@ export function UpdaterPanel(): JSX.Element {
             共扫描 {snapshot?.total ?? 0} 个插件
           </div>
           {count === 0 ? <div className="upd-label" style={{ marginTop: 10 }}>全部为最新版本</div> : null}
-          <button className="upd-btn primary" style={{ marginTop: 12 }} onClick={() => { void onOpenNews() }}>
-            查看今日播报
-          </button>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button className="upd-btn primary" disabled={count === 0 || busy === '__all__'}
+              onClick={() => { void onUpdateAll() }}>
+              {busy === '__all__' ? '逐个更新中…' : '全部更新'}
+            </button>
+            <button className="upd-btn" onClick={() => { void onOpenNews() }}>
+              查看今日播报
+            </button>
+          </div>
         </div>
       ) : null}
 
