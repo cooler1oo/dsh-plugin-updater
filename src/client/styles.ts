@@ -59,6 +59,37 @@ const CSS = `
 .upd-news b { color:#e8eef8; }
 .upd-news code { background:rgba(91,155,240,.1); color:#5b9bf0; padding:1px 4px; border-radius:3px; font-size:11.5px; }
 .upd-news ul { padding-left:18px; margin:6px 0; }
+.upd-notice { margin-bottom:12px; padding:9px 12px; border-radius:8px; font-size:12px;
+  background:rgba(52,211,153,.1); border:1px solid rgba(52,211,153,.3); color:#34d399; }
+.upd-notice.err { background:rgba(255,61,110,.1); border-color:rgba(255,61,110,.3); color:#ff7a9c; }
+.upd-log-row { cursor:pointer; }
+.upd-log-row:focus-visible { outline:none; border-color:#ff3d6e; }
+.upd-log-main { display:flex; align-items:center; gap:10px; flex:1 1 auto; min-width:0; }
+.upd-log-time { color:#5d7396; font-size:11.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.upd-log-sum { color:#94a7c4; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.upd-caret { color:#5d7396; font-size:11px; flex:0 0 auto; }
+.upd-detail { margin:-3px 0 8px; padding:10px 13px 11px; border-radius:0 0 9px 9px;
+  background:#0c1a2d; border:1px solid #16294a; border-top:none; }
+.upd-detail-pre { margin:8px 0 0; padding:8px 10px; border-radius:6px; background:#0a1526;
+  color:#94a7c4; font-size:11px; line-height:1.6; white-space:pre-wrap; word-break:break-all; }
+.upd-day { display:flex; align-items:center; gap:10px; margin:14px 0 8px;
+  color:#94a7c4; font-size:11.5px; font-weight:700; letter-spacing:.06em; }
+.upd-day::after { content:''; flex:1; height:1px; background:#1b3050; }
+.upd-pager { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin-top:12px; }
+.upd-pages { display:flex; gap:4px; flex-wrap:wrap; }
+.upd-page { min-width:28px; padding:4px 7px; text-align:center; }
+.upd-page.current { border-color:#ff3d6e; color:#ff7a9c; background:#16294a; }
+.upd-locator, .upd-drop { position:relative; }
+.upd-menu { position:absolute; z-index:20; right:0; top:calc(100% + 6px); min-width:200px; max-height:260px;
+  overflow:auto; padding:6px; border-radius:9px; background:#0d1c30; border:1px solid #24405f;
+  box-shadow:0 10px 30px rgba(0,0,0,.5); }
+.upd-menu-item { display:flex; width:100%; justify-content:space-between; align-items:center; gap:12px;
+  padding:6px 8px; border-radius:6px; background:none; border:none; color:#e8eef8; font-size:12px;
+  cursor:pointer; text-align:left; }
+.upd-menu-item:hover { background:#16294a; }
+.upd-menu-tip { padding:6px 8px; color:#5d7396; font-size:12px; }
+.upd-commit { padding:5px 0; border-bottom:1px solid #16294a; color:#e8eef8; font-size:12px; }
+.upd-commit:last-child { border-bottom:none; }
 `
 
 /** 注入样式；重复调用无副作用。 */

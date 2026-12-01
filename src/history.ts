@@ -17,6 +17,10 @@ export interface HistoryEntry extends UpdateOutcome {
   restarted?: boolean
   /** 结局分类；写历史前一定填好。 */
   status: UpdateStatus
+  /** 该成功记录被回退的时间（ISO 字符串）；未回退或旧数据没有此字段。 */
+  rolledBackAt?: string
+  /** 回退到了哪个版本。 */
+  rolledBackTo?: string
 }
 
 /** 注入点：把历史存储换掉，测试用内存实现。 */

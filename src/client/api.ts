@@ -2,6 +2,8 @@
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdaterConfig } from '../types.ts'
 import type { ProviderCatalog } from '../llm.ts'
+import type { RollbackOption } from '../rollback-plan.ts'
+import type { ChangelogResult } from '../changelog.ts'
 
 /** 状态响应体。 */
 export interface StatusResponse {
@@ -43,11 +45,23 @@ export async function updateAll(): Promise<{ ok: boolean; done: number; message?
   return await request('update-all', { method: 'POST' })
 }
 
-/** 回退一个插件。 */
-export async function rollbackPlugin(name: string): Promise<{ ok: boolean; message?: string }> {
+/** 回退一个插件；给了版本时退到该版本。 */
+export async function rollbackPlugin(name: string, version?: string): Promise<{ ok: boolean; message?: string }> {
+  const body: { name: string; version?: string } = { name }
+  if (version !== undefined && version !== '') body.version = version
   return await request('rollback', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })
+}
+
+/** 列出某插件可回退的版本（后端已按 7 天规则与是否已回退过滤）。 */
+export async function fetchRollbackVersions(name: string): Promise<{ options: RollbackOption[] }> {
+  return await request<{ options: RollbackOption[] }>('rollback-versions?name=' + encodeURIComponent(name))
+}
+
+/** 取某插件某版本的更新说明。 */
+export async function fetchChangelog(name: string, target: string): Promise<ChangelogResult> {
+  return await request<ChangelogResult>('changelog?name=' + encodeURIComponent(name) + '&target=' + encodeURIComponent(target))
 }
 
 /** 读取某天的播报。 */

@@ -45,6 +45,7 @@ test('默认配置与约定一致', () => {
     broadcastReasoningEffort: 'low',
     autoRollback: true,
     notifyMode: 'banner',
+    historyRetentionDays: 14,
   })
 })
 
@@ -69,6 +70,16 @@ test('normalizeConfig 把检查间隔夹进 1..1440 并取整', () => {
   assert.equal(normalizeConfig({ checkIntervalMinutes: 0 }).checkIntervalMinutes, 1)
   assert.equal(normalizeConfig({ checkIntervalMinutes: 99999 }).checkIntervalMinutes, 1440)
   assert.equal(normalizeConfig({ checkIntervalMinutes: 12.6 }).checkIntervalMinutes, 13)
+})
+
+test('保留期只接受 7..365 的整数，非法值落回默认 14', () => {
+  assert.equal(normalizeConfig({ historyRetentionDays: 7 }).historyRetentionDays, 7)
+  assert.equal(normalizeConfig({ historyRetentionDays: 30 }).historyRetentionDays, 30)
+  assert.equal(normalizeConfig({ historyRetentionDays: 365 }).historyRetentionDays, 365)
+  assert.equal(normalizeConfig({ historyRetentionDays: 3 }).historyRetentionDays, 14)
+  assert.equal(normalizeConfig({ historyRetentionDays: 400 }).historyRetentionDays, 14)
+  assert.equal(normalizeConfig({ historyRetentionDays: 14.5 }).historyRetentionDays, 14)
+  assert.equal(normalizeConfig({ historyRetentionDays: '30' }).historyRetentionDays, 14)
 })
 
 test('normalizeConfig 忽略未知字段', () => {

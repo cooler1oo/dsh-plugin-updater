@@ -10,6 +10,7 @@ import { readConfigFile, writeConfigFile } from './config-file.ts'
 type FieldSpec =
   | { kind: 'boolean'; default: boolean }
   | { kind: 'number'; default: number; min: number; max: number }
+  | { kind: 'integer'; default: number; min: number; max: number }
   | { kind: 'string'; default: string; pattern?: RegExp }
   | { kind: 'enum'; default: string; values: readonly string[] }
 
@@ -29,6 +30,7 @@ const CONFIG_FIELDS = {
   broadcastReasoningEffort: { kind: 'string', default: 'low' },
   autoRollback: { kind: 'boolean', default: true },
   notifyMode: { kind: 'enum', default: 'banner', values: ['banner', 'silent'] },
+  historyRetentionDays: { kind: 'integer', default: 14, min: 7, max: 365 },
 } as const satisfies Record<string, FieldSpec>
 
 /** 字段规则的联合类型。 */
@@ -38,6 +40,8 @@ type AnyFieldSpec = (typeof CONFIG_FIELDS)[keyof typeof CONFIG_FIELDS]
 type ValueOf<S> = S extends { kind: 'boolean' }
   ? boolean
   : S extends { kind: 'number' }
+    ? number
+    : S extends { kind: 'integer' }
     ? number
     : S extends { kind: 'enum'; values: readonly (infer V)[] }
       ? V
@@ -59,6 +63,11 @@ function coerce(spec: FieldSpec, value: unknown, fallback: unknown): unknown {
     case 'number':
       return typeof value === 'number' && Number.isFinite(value)
         ? Math.min(spec.max, Math.max(spec.min, Math.round(value)))
+        : fallback
+    case 'integer':
+      // 保留期只接受 7..365 的整数；不在范围内就回落默认值，不夹取。
+      return typeof value === 'number' && Number.isInteger(value) && value >= spec.min && value <= spec.max
+        ? value
         : fallback
     case 'enum':
       return spec.values.includes(value as string) ? value : fallback

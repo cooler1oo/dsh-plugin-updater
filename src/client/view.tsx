@@ -8,6 +8,8 @@ import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
 import { fetchStatus, fetchBroadcast, fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig } from './api.ts'
 import type { ProviderCatalog } from '../llm.ts'
+import { LiveLog, SuccessRecords } from './records.tsx'
+import { formatLocalDate, formatLocalDateTime, formatLogLine } from './format.ts'
 
 /** 侧栏图标。 */
 export function UpdaterIcon(): JSX.Element {
@@ -30,6 +32,7 @@ export function UpdaterPanel(): JSX.Element {
   const [restart, setRestart] = useState<{ name: string; target: string } | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [models, setModels] = useState<ProviderCatalog[] | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -55,6 +58,13 @@ export function UpdaterPanel(): JSX.Element {
     if (tab !== 'config' || models !== null) return
     void fetchModels().then(r => { setModels(r.providers ?? []) }).catch(() => { setModels([]) })
   }, [tab, models])
+
+  // 成功提示展示几秒后自动收起。
+  useEffect(() => {
+    if (notice === null) return
+    const timer = setTimeout(() => { setNotice(null) }, 6000)
+    return () => { clearTimeout(timer) }
+  }, [notice])
 
   const onUpdate = async (name: string): Promise<void> => {
     setBusy(name)
@@ -124,7 +134,7 @@ export function UpdaterPanel(): JSX.Element {
   const currentProvider = providers.find(p => p.id === config?.broadcastProvider) ?? null
   const checkedLabel = snapshot === null || snapshot.checkedAt.startsWith('1970')
     ? '尚未检测'
-    : snapshot.checkedAt.slice(0, 16).replace('T', ' ')
+    : formatLocalDateTime(snapshot.checkedAt)
   const okCount = history.filter(h => h.result === 'succeeded').length
   const failCount = history.filter(h => h.result === 'failed').length
 
@@ -144,6 +154,9 @@ export function UpdaterPanel(): JSX.Element {
             onClick={() => { setTab(key) }}>{label}</button>
         ))}
       </div>
+
+      {notice !== null ? <div className="upd-notice">{notice}</div> : null}
+      {error !== null && snapshot !== null ? <div className="upd-notice err">{error}</div> : null}
 
       {restart !== null ? (
         <div className="upd-card" style={{ marginBottom: 14, borderColor: '#4a2a1b' }}>
@@ -192,21 +205,8 @@ export function UpdaterPanel(): JSX.Element {
               </button>
             </div>
           </div>
-          <div className="upd-sec">最近的更新记录</div>
-          {history.length === 0
-            ? <div className="upd-muted">还没有更新记录。自动更新发现新版本后，这里会出现结果。</div>
-            : history.slice(0, 5).map((h, i) => (
-              <div className="upd-row" key={h.name + h.finishedAt + i}>
-                <div>
-                  <div className="upd-name">{h.name}</div>
-                  <div className="upd-ver">{h.from || '?'} → {h.to} · {h.finishedAt.slice(5, 16).replace('T', ' ')}</div>
-                  {h.failure === undefined ? null : <div className="upd-muted">{h.failure.message}</div>}
-                </div>
-                <span className={'upd-badge ' + badgeOf(h.result).tone}>
-                  {badgeOf(h.result).text}
-                </span>
-              </div>
-            ))}
+          <div className="upd-sec">实时更新日志</div>
+          <LiveLog entries={history} />
         </div>
       ) : null}
 
@@ -218,22 +218,8 @@ export function UpdaterPanel(): JSX.Element {
               onUpdate={onUpdate} onRollback={onRollback} />
           ))}
           {count === 0 ? <div className="upd-muted">没有可更新的插件</div> : null}
-          {history.length > 0 ? (
-            <>
-              <div className="upd-sec">最近记录</div>
-              {history.slice(0, 8).map((h, i) => (
-                <div className="upd-row" key={h.name + h.finishedAt + i}>
-                  <div>
-                    <div className="upd-name">{h.name}</div>
-                    <div className="upd-ver">{h.from} → {h.to} · {h.finishedAt.slice(5, 16).replace('T', ' ')}</div>
-                  </div>
-                  <span className={'upd-badge ' + badgeOf(h.result).tone}>
-                    {badgeOf(h.result).text}
-                  </span>
-                </div>
-              ))}
-            </>
-          ) : null}
+          <div className="upd-sec">更新成功记录</div>
+          <SuccessRecords entries={history} onNotice={setNotice} onError={setError} onDone={load} />
         </div>
       ) : null}
 
@@ -246,6 +232,8 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ checkIntervalMinutes: v }) }} />
           <TextField label="活动时段" hint="该时段外不检查也不更新" value={config.activeWindow}
             onChange={(v) => { void onChange({ activeWindow: v }) }} />
+          <RetentionField value={config.historyRetentionDays}
+            onChange={(v) => { void onChange({ historyRetentionDays: v }) }} />
 
           <div className="upd-sec">高级设置</div>
           <Toggle label="允许自动重启 DSH" hint="部分插件被占用时只有重启才能替换" value={config.allowRestart}
@@ -297,7 +285,7 @@ export function UpdaterPanel(): JSX.Element {
           <div className="upd-sec">最近运行日志（{logs.length} 行）</div>
           {logs.length === 0
             ? <div className="upd-muted">还没有日志</div>
-            : <pre className="upd-logs">{logs.slice().reverse().join('\n')}</pre>}
+            : <pre className="upd-logs">{logs.slice().reverse().map(formatLogLine).join('\n')}</pre>}
           <button className="upd-btn" style={{ marginTop: 10 }} onClick={() => { void onLoadLogs() }}>刷新日志</button>
         </div>
       ) : null}
@@ -305,20 +293,15 @@ export function UpdaterPanel(): JSX.Element {
       {tab === 'news' ? (
         news === null
           ? <div className="upd-muted">还没有生成播报</div>
-          : <div className="upd-news">
-              {news.content.split('\n').map((line, i) => <NewsLine key={i} line={line} />)}
+          : <div>
+              <div className="upd-label" style={{ marginBottom: 8 }}>播报日期：{formatLocalDate(news.date)}</div>
+              <div className="upd-news">
+                {news.content.split('\n').map((line, i) => <NewsLine key={i} line={line} />)}
+              </div>
             </div>
       ) : null}
     </div>
   )
-}
-
-/** 把更新结果翻译成徽章的文字与颜色。 */
-function badgeOf(result: string): { text: string; tone: string } {
-  if (result === 'succeeded') return { text: '成功', tone: 'ok' }
-  if (result === 'skipped') return { text: '无需更新', tone: 'idle' }
-  if (result === 'deferred') return { text: '排队中', tone: 'warn' }
-  return { text: '失败', tone: 'err' }
 }
 
 /** 标签页定义。 */
@@ -369,6 +352,47 @@ function NumberField({ label, hint, value, onChange }: {
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
       <input className="upd-input" style={{ width: 80 }} type="number" value={value}
         onChange={e => { onChange(Number(e.target.value)) }} />
+    </div>
+  )
+}
+
+/** 历史保留期：14 / 30 / 自定义（7–365 整数）。 */
+function RetentionField({ value, onChange }: {
+  value: number; onChange: (v: number) => void
+}): JSX.Element {
+  const [mode, setMode] = useState(value === 14 || value === 30 ? String(value) : 'custom')
+  const [draft, setDraft] = useState(String(value))
+  const [touched, setTouched] = useState(false)
+  const parsed = Number(draft)
+  const valid = Number.isInteger(parsed) && parsed >= 7 && parsed <= 365
+
+  const select = (next: string): void => {
+    setMode(next)
+    if (next === 'custom') { setDraft(String(value)); setTouched(false); return }
+    onChange(Number(next))
+  }
+
+  return (
+    <div className="upd-cfg">
+      <div>
+        <div>历史保留期</div>
+        <div className="upd-cfg-hint">超过这些天的更新记录会被删除，不保留备份</div>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <select className="upd-input" style={{ width: 90 }} value={mode} onChange={e => { select(e.target.value) }}>
+          <option value="14">14 天</option>
+          <option value="30">30 天</option>
+          <option value="custom">自定义</option>
+        </select>
+        {mode === 'custom' ? (
+          <>
+            <input className="upd-input" style={{ width: 70 }} value={draft} placeholder="7–365"
+              onChange={e => { setDraft(e.target.value); setTouched(true) }} />
+            <button className="upd-btn" disabled={!valid} onClick={() => { onChange(parsed); setTouched(false) }}>应用</button>
+            {touched && !valid ? <span className="upd-err">请填 7–365 的整数</span> : null}
+          </>
+        ) : null}
+      </div>
     </div>
   )
 }

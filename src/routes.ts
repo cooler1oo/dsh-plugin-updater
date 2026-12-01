@@ -8,6 +8,8 @@ import type { Snapshot } from './types.ts'
 import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
+import type { RollbackOption } from './rollback-plan.ts'
+import type { ChangelogResult } from './changelog.ts'
 import { readPending, readRestartPending } from './state-file.ts'
 
 /**
@@ -45,8 +47,12 @@ export interface RouteDeps {
   update: (name: string) => Promise<{ ok: boolean; message?: string; halted?: boolean }>
   /** 依次更新全部可更新插件。 */
   updateAll: () => Promise<{ ok: boolean; done: number; message?: string }>
-  /** 回退一个插件。 */
-  rollback: (name: string) => Promise<{ ok: boolean; message?: string }>
+  /** 回退一个插件；给了版本时退到该版本。 */
+  rollback: (name: string, version?: string) => Promise<{ ok: boolean; message?: string }>
+  /** 列出某插件的可回退版本。 */
+  rollbackVersions: (name: string) => RollbackOption[]
+  /** 取某插件某版本的更新说明。 */
+  changelog: (name: string, target?: string) => Promise<ChangelogResult>
   /** 读取历史。 */
   history: () => Promise<HistoryEntry[]>
   /** 读取某天的播报。 */
@@ -152,7 +158,19 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   post('rollback', async body => {
     const name = typeof body.name === 'string' ? body.name : ''
     if (name === '') return { ok: false, message: '缺少插件名' }
-    return await deps.rollback(name)
+    const version = typeof body.version === 'string' && body.version !== '' ? body.version : undefined
+    return await deps.rollback(name, version)
+  })
+  get('rollback-versions', query => ({ options: deps.rollbackVersions(query.get('name') ?? '') }))
+  get('changelog', async query => {
+    const name = query.get('name') ?? ''
+    if (name === '') return { kind: 'none', commits: [] }
+    try {
+      // 原样返回客户端结果，这里不再截断；拿不到时给空列表。
+      return await deps.changelog(name, query.get('target') ?? undefined)
+    } catch {
+      return { kind: 'none', commits: [] }
+    }
   })
   get('history', async () => ({ entries: await deps.history() }))
   get('broadcast', async query => {
