@@ -39,6 +39,10 @@ export interface UpdaterConfig {
   broadcastTime: string
   broadcastProvider: string
   broadcastModel: string
+  /** 自定义接口地址（OpenAI 兼容的 base URL）。 */
+  broadcastCustomBaseUrl: string
+  /** 自定义接口密钥；只存本机配置文件。 */
+  broadcastCustomApiKey: string
   broadcastReasoningEffort: string
   autoRollback: boolean
   notifyMode: 'banner' | 'silent'

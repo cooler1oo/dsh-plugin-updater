@@ -10,9 +10,25 @@
  */
 import type { LlmClient } from './broadcast.ts'
 
+/** 提供商下面的一个模型。 */
+export interface ModelInfo {
+  id: string
+  name: string
+}
+
+/** 一个提供商和它可选的模型。 */
+export interface ProviderCatalog {
+  id: string
+  name: string
+  models: ModelInfo[]
+}
+
 /** 宿主模型服务的最小子集。 */
 interface LlmService {
   stream(options: unknown): AsyncIterable<unknown>
+  listProviders?(): unknown
+  listConfigurableProviders?(): unknown
+  listModels?(provider: string): unknown
 }
 
 /** 从流块里尽力取出文本。 */
@@ -97,4 +113,86 @@ export function findLlmService(ctx: unknown): LlmService | null {
   if (looksLikeLlm(direct)) return direct
 
   return null
+}
+
+type UnknownRecord = Record<string, unknown>
+
+/** 取一个名字字段，缺失时回退到 id。 */
+function pickName(record: UnknownRecord, keys: readonly string[], fallback: string): string {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value !== '') return value
+  }
+  return fallback
+}
+
+/**
+ * 读出宿主当前可用的提供商与模型。
+ *
+ * 与其它插件在同一宿主版本上的做法一致：先 `listProviders()`，没有就退到
+ * `listConfigurableProviders()`，再逐个 `listModels(id)`。任何一步抛错都当空的，
+ * 界面退化成手动填写，不至于打不开设置页。
+ * @param service - 宿主模型服务；可能为 null。
+ * @returns 提供商目录，顺序跟随宿主。
+ */
+export async function listModelProviders(service: LlmService | null): Promise<ProviderCatalog[]> {
+  if (service === null) return []
+  const invoke = (key: string, ...args: unknown[]): unknown => {
+    const fn = safeGet(service, key)
+    if (typeof fn !== 'function') return undefined
+    try { return (fn as (...a: unknown[]) => unknown).apply(service, args) } catch { return undefined }
+  }
+
+  let raw = await invoke('listProviders')
+  if (!Array.isArray(raw) || raw.length === 0) raw = await invoke('listConfigurableProviders')
+  if (!Array.isArray(raw)) return []
+
+  const catalog: ProviderCatalog[] = []
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object') continue
+    const record = entry as UnknownRecord
+    const id = typeof record.id === 'string' ? record.id : typeof record.provider === 'string' ? record.provider : ''
+    if (id === '') continue
+    const models: ModelInfo[] = []
+    const listed = await invoke('listModels', id)
+    if (Array.isArray(listed)) {
+      for (const model of listed) {
+        if (model === null || typeof model !== 'object') continue
+        const m = model as UnknownRecord
+        const mid = typeof m.id === 'string' ? m.id : ''
+        if (mid === '') continue
+        models.push({ id: mid, name: pickName(m, ['name', 'displayName'], mid) })
+      }
+    }
+    catalog.push({ id, name: pickName(record, ['name', 'displayName'], id), models })
+  }
+  return catalog
+}
+
+/**
+ * 自定义接口的模型客户端。
+ *
+ * 只走 OpenAI 兼容的 `POST {baseURL}/chat/completions`，非流式：播报只有一小段
+ * 文本，流式不值得那份复杂度。密钥只保存在本机配置文件里。
+ * @param options - 接口地址、密钥与模型标识。
+ * @returns 可注入的客户端。
+ */
+export function createCustomLlmClient(options: { baseUrl: string; apiKey: string; model: string }): LlmClient {
+  return {
+    async complete(prompt: string): Promise<string> {
+      const base = options.baseUrl.replace(/\/+$/, '')
+      const headers: Record<string, string> = { 'content-type': 'application/json' }
+      if (options.apiKey !== '') headers.authorization = `Bearer ${options.apiKey}`
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model: options.model, stream: false, messages: [{ role: 'user', content: prompt }] }),
+      })
+      if (!response.ok) throw new Error(`自定义模型接口返回 HTTP ${response.status}`)
+      const data = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }
+      const text = data.choices?.[0]?.message?.content
+      if (typeof text !== 'string') throw new Error('自定义模型接口返回的内容无法解析')
+      return text
+    },
+  }
 }

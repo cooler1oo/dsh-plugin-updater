@@ -22,7 +22,8 @@ import { collectNotes, generateWithRetry, backfillPending, formatDate, successes
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { reachedBroadcastTime } from './clock.ts'
-import { createLlmClient, findLlmService } from './llm.ts'
+import { createLlmClient, createCustomLlmClient, findLlmService, listModelProviders } from './llm.ts'
+import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { MachineActions } from './restart-machine.ts'
 import { createHostActions } from './host-actions.ts'
@@ -171,15 +172,32 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     return { ok: true, done }
   }
 
+  /**
+   * 按配置选模型通道：选了「自定义」就走 OpenAI 兼容接口，否则用宿主模型服务。
+   * 配置不全或宿主没暴露模型服务时返回 null，由调用方当不可用处理。
+   */
+  const llmFor = (): LlmClient | null => {
+    const cfg = state.config
+    if (cfg.broadcastProvider === 'custom') {
+      if (cfg.broadcastModel === '' || cfg.broadcastCustomBaseUrl === '') return null
+      return createCustomLlmClient({ baseUrl: cfg.broadcastCustomBaseUrl, apiKey: cfg.broadcastCustomApiKey, model: cfg.broadcastModel })
+    }
+    const service = findLlmService(ctx)
+    if (service === null) return null
+    return createLlmClient(service, {
+      provider: cfg.broadcastProvider, model: cfg.broadcastModel, reasoningEffort: cfg.broadcastReasoningEffort,
+    })
+  }
+
+  /** 播报末尾署的模型名。 */
+  const modelLabel = (): string => (state.config.broadcastProvider === 'custom'
+    ? `自定义 / ${state.config.broadcastModel}`
+    : `${state.config.broadcastProvider} / ${state.config.broadcastModel}`).trim()
+
   /** 生成当天播报。 */
   const generateToday = async (): Promise<{ ok: boolean; filename: string | null }> => {
-    const llmService = findLlmService(ctx)
-    if (llmService === null) return { ok: false, filename: null }
-    const llm = createLlmClient(llmService, {
-      provider: state.config.broadcastProvider,
-      model: state.config.broadcastModel,
-      reasoningEffort: state.config.broadcastReasoningEffort,
-    })
+    const llm = llmFor()
+    if (llm === null) return { ok: false, filename: null }
     const date = formatDate()
     const store = {
       write: writeBroadcast, markPending, listPending: listPendingDates, clearPending,
@@ -191,7 +209,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       date, updates, notes,
       total: state.snapshot.total,
       generatedAt: state.config.broadcastTime,
-      modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
+      modelLabel: modelLabel(),
     })
     return { ok: result.ok, filename: result.filename }
   }
@@ -237,6 +255,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       },
       broadcastDates: async () => [formatDate(), ...listPendingDates()],
       logs: async () => readLogTail(200),
+      models: async () => await listModelProviders(findLlmService(ctx)),
       setConfig: (patch) => { state.patchConfig(patch) },
     })
     logInfo('routes mounted')
@@ -356,13 +375,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       }
     }
     // 补写上次失败的播报：用真模型，输入是当天已成功的历史记录。
-    const llmForBackfill = findLlmService(ctx)
-    if (llmForBackfill !== null) {
-      const client = createLlmClient(llmForBackfill, {
-        provider: state.config.broadcastProvider,
-        model: state.config.broadcastModel,
-        reasoningEffort: state.config.broadcastReasoningEffort,
-      })
+    const backfillClient = llmFor()
+    if (backfillClient !== null) {
       void (async () => {
         const pendingDates = listPendingDates()
         if (pendingDates.length === 0) return
@@ -373,7 +387,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           }
         }
         await backfillPending(
-          client,
+          backfillClient,
           { write: writeBroadcast, markPending, listPending: listPendingDates, clearPending },
           (date) => ({
             date,
@@ -381,7 +395,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
             notes,
             total: state.snapshot.total,
             generatedAt: state.config.broadcastTime,
-            modelLabel: `${state.config.broadcastProvider} / ${state.config.broadcastModel}`.trim(),
+            modelLabel: modelLabel(),
           }),
         )
       })().catch(() => undefined)

@@ -1,6 +1,7 @@
 /** 前端访问 host 的 HTTP 封装。 */
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdaterConfig } from '../types.ts'
+import type { ProviderCatalog } from '../llm.ts'
 
 /** 状态响应体。 */
 export interface StatusResponse {
@@ -53,6 +54,11 @@ export async function rollbackPlugin(name: string): Promise<{ ok: boolean; messa
 export async function fetchBroadcast(date?: string): Promise<{ date: string; content: string } | null> {
   const query = date === undefined ? '' : `?date=${encodeURIComponent(date)}`
   return await request(`broadcast${query}`)
+}
+
+/** 读取宿主当前可用的模型提供商与模型。 */
+export async function fetchModels(): Promise<{ providers: ProviderCatalog[] }> {
+  return await request<{ providers: ProviderCatalog[] }>('models')
 }
 
 /** 读取最近的运行日志。 */

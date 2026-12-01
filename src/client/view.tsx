@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
-import { fetchStatus, fetchBroadcast, fetchLogs, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig } from './api.ts'
+import { fetchStatus, fetchBroadcast, fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig } from './api.ts'
+import type { ProviderCatalog } from '../llm.ts'
 
 /** 侧栏图标。 */
 export function UpdaterIcon(): JSX.Element {
@@ -28,6 +29,7 @@ export function UpdaterPanel(): JSX.Element {
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
   const [restart, setRestart] = useState<{ name: string; target: string } | null>(null)
   const [logs, setLogs] = useState<string[]>([])
+  const [models, setModels] = useState<ProviderCatalog[] | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -47,6 +49,12 @@ export function UpdaterPanel(): JSX.Element {
 
   // 切到诊断页时才去拉日志，避免每次打开面板都多打一次请求。
   useEffect(() => { if (tab === 'logs') void onLoadLogs() }, [tab])
+
+  // 设置页要列举提供商与模型；读不到就当空列表，允许手动填写。
+  useEffect(() => {
+    if (tab !== 'config' || models !== null) return
+    void fetchModels().then(r => { setModels(r.providers ?? []) }).catch(() => { setModels([]) })
+  }, [tab, models])
 
   const onUpdate = async (name: string): Promise<void> => {
     setBusy(name)
@@ -111,6 +119,9 @@ export function UpdaterPanel(): JSX.Element {
 
   const items = snapshot?.items ?? []
   const count = items.length
+  // 设置页的模型选项：没读到时只留「自定义」入口，不挡住手填。
+  const providers = models ?? []
+  const currentProvider = providers.find(p => p.id === config?.broadcastProvider) ?? null
 
   return (
     <div className="upd-root">
@@ -214,9 +225,36 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
           <TextField label="播报生成时间" hint="每天在这个时刻撰写播报" value={config.broadcastTime}
             onChange={(v) => { void onChange({ broadcastTime: v }) }} />
-          <TextField label="播报模型" hint="用于撰写播报的模型标识" value={config.broadcastModel}
-            onChange={(v) => { void onChange({ broadcastModel: v }) }} />
-          <TextField label="思考强度" hint="撰写播报属于改写任务，低即可" value={config.broadcastReasoningEffort}
+          <SelectField label="模型提供商"
+            hint={models === null ? '正在读取 DSH 可用的提供商…' : providers.length === 0 ? '没读到 DSH 的提供商，可直接填模型标识' : '列出 DSH 当前可用的提供商'}
+            value={config.broadcastProvider}
+            options={[
+              { value: '', label: '默认（跟随 DSH 当前模型）' },
+              ...providers.map(p => ({ value: p.id, label: p.name })),
+              { value: 'custom', label: '自定义（OpenAI 兼容接口）' },
+            ]}
+            onChange={(v) => { void onChange({ broadcastProvider: v, broadcastModel: '' }) }} />
+          {config.broadcastProvider === 'custom' ? (
+            <>
+              <TextField label="接口地址" hint="OpenAI 兼容的 base URL，如 https://api.openai.com/v1"
+                value={config.broadcastCustomBaseUrl} onChange={(v) => { void onChange({ broadcastCustomBaseUrl: v }) }} />
+              <TextField label="API 密钥" hint="只写进本机配置文件，不会提交到仓库"
+                value={config.broadcastCustomApiKey} onChange={(v) => { void onChange({ broadcastCustomApiKey: v }) }} />
+              <TextField label="模型标识" hint="接口那边登记的模型名，如 gpt-4o-mini"
+                value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+            </>
+          ) : currentProvider !== null && currentProvider.models.length > 0 ? (
+            <SelectField label="播报模型" hint="用于撰写播报的模型"
+              value={config.broadcastModel}
+              options={[{ value: '', label: '默认' }, ...currentProvider.models.map(m => ({ value: m.id, label: m.name }))]}
+              onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+          ) : (
+            <TextField label="播报模型" hint="没拿到模型清单，可直接填模型标识；留空则跟随默认"
+              value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+          )}
+          <SelectField label="思考强度" hint="撰写播报属于改写任务，低即可"
+            value={config.broadcastReasoningEffort}
+            options={['off', 'low', 'medium', 'high', 'max'].map(v => ({ value: v, label: v }))}
             onChange={(v) => { void onChange({ broadcastReasoningEffort: v }) }} />
           <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
             onChange={(v) => { void onChange({ autoRollback: v }) }} />
@@ -313,6 +351,21 @@ function TextField({ label, hint, value, onChange }: {
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
       <input className="upd-input" style={{ width: 160 }} value={value}
         onChange={e => { onChange(e.target.value) }} />
+    </div>
+  )
+}
+
+/** 下拉选择。 */
+function SelectField({ label, hint, value, options, onChange }: {
+  label: string; hint: string; value: string
+  options: Array<{ value: string; label: string }>; onChange: (v: string) => void
+}): JSX.Element {
+  return (
+    <div className="upd-cfg">
+      <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
+      <select className="upd-input" style={{ width: 160 }} value={value} onChange={e => { onChange(e.target.value) }}>
+        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
     </div>
   )
 }

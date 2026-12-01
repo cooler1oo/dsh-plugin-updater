@@ -5,6 +5,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Snapshot, UpdaterConfig } from './types.ts'
+import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
 import { readPending, readRestartPending } from './state-file.ts'
@@ -54,6 +55,8 @@ export interface RouteDeps {
   broadcastDates: () => Promise<string[]>
   /** 读取最近的运行日志。 */
   logs: () => Promise<string[]>
+  /** 列出宿主当前可用的模型提供商与模型。 */
+  models: () => Promise<ProviderCatalog[]>
   /** 更新配置。 */
   setConfig: (patch: Partial<UpdaterConfig>) => void
 }
@@ -158,6 +161,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   })
   get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
   get('logs', async () => ({ lines: await deps.logs() }))
+  get('models', async () => ({ providers: await deps.models() }))
   post('config', async body => {
     deps.setConfig(body as Partial<UpdaterConfig>)
     return { ok: true, config: state.config }
