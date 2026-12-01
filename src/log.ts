@@ -6,7 +6,7 @@
  *
  * 日志写插件数据目录下的 logs/host.log，按大小截断，不会无限增长。
  */
-import { appendFileSync, mkdirSync, existsSync, statSync, renameSync } from 'node:fs'
+import { appendFileSync, mkdirSync, existsSync, statSync, renameSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from './state-file.ts'
 
@@ -53,6 +53,28 @@ export function logLine(level: string, message: string): void {
 /** 记录一条普通信息。 */
 export function logInfo(message: string): void {
   logLine('info', message)
+}
+
+/**
+ * 读取最近的日志行，供面板里的"诊断"页显示。
+ *
+ * 宿主不提供插件日志，出了问题时用户没有地方看，这一页就是那个地方。
+ * @param maxLines - 最多返回多少行。
+ * @returns 由旧到新的日志行；读不到时返回空数组。
+ */
+export function readLogTail(maxLines = 200): string[] {
+  const trim = (text: string): string[] => text.split('\n').filter(line => line.trim() !== '').slice(-maxLines)
+  try {
+    const current = trim(readFileSync(logPath(), 'utf8'))
+    if (current.length > 0) return current
+  } catch {
+    // 当前日志不存在时退回到上一份。
+  }
+  try {
+    return trim(readFileSync(join(logDir(), 'host.log.1'), 'utf8'))
+  } catch {
+    return []
+  }
 }
 
 /**

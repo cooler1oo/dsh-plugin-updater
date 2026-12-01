@@ -50,6 +50,8 @@ export interface RouteDeps {
   broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
   /** 列出可读的播报日期。 */
   broadcastDates: () => Promise<string[]>
+  /** 读取最近的运行日志。 */
+  logs: () => Promise<string[]>
   /** 更新配置。 */
   setConfig: (patch: Partial<UpdaterConfig>) => void
 }
@@ -149,6 +151,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     return await deps.broadcast(date)
   })
   get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
+  get('logs', async () => ({ lines: await deps.logs() }))
   post('config', async body => {
     deps.setConfig(body as Partial<UpdaterConfig>)
     return { ok: true, config: state.config }

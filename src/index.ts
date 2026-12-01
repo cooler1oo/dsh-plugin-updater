@@ -21,7 +21,7 @@ import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { reachedBroadcastTime } from './clock.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
-import { logError, logInfo } from './log.ts'
+import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
 /** Cordis 插件名。 */
@@ -170,6 +170,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         return content === null ? null : { date: target, content }
       },
       broadcastDates: async () => [formatDate(), ...listPendingDates()],
+      logs: async () => readLogTail(200),
       setConfig: (patch) => { state.patchConfig(patch) },
     })
     logInfo('routes mounted')

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
-import { fetchStatus, fetchBroadcast, updatePlugin, rollbackPlugin, refresh, patchConfig } from './api.ts'
+import { fetchStatus, fetchBroadcast, fetchLogs, updatePlugin, rollbackPlugin, refresh, patchConfig } from './api.ts'
 
 /** 侧栏图标。 */
 export function UpdaterIcon(): JSX.Element {
@@ -14,7 +14,7 @@ export function UpdaterIcon(): JSX.Element {
 }
 
 /** 顶部标签页。 */
-type Tab = 'overview' | 'list' | 'config' | 'news'
+type Tab = 'overview' | 'list' | 'config' | 'news' | 'logs'
 
 /** 主面板。 */
 export function UpdaterPanel(): JSX.Element {
@@ -26,6 +26,7 @@ export function UpdaterPanel(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [news, setNews] = useState<{ date: string; content: string } | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
+  const [logs, setLogs] = useState<string[]>([])
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -41,6 +42,9 @@ export function UpdaterPanel(): JSX.Element {
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  // 切到诊断页时才去拉日志，避免每次打开面板都多打一次请求。
+  useEffect(() => { if (tab === 'logs') void onLoadLogs() }, [tab])
 
   const onUpdate = async (name: string): Promise<void> => {
     setBusy(name)
@@ -71,6 +75,15 @@ export function UpdaterPanel(): JSX.Element {
   const onChange = async (patch: Partial<UpdaterConfig>): Promise<void> => {
     const res = await patchConfig(patch)
     setConfig(res.config)
+  }
+
+  const onLoadLogs = async (): Promise<void> => {
+    try {
+      const data = await fetchLogs()
+      setLogs(data.lines ?? [])
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
   }
 
   const onOpenNews = async (): Promise<void> => {
@@ -180,6 +193,16 @@ export function UpdaterPanel(): JSX.Element {
         </div>
       ) : null}
 
+      {tab === 'logs' ? (
+        <div>
+          <div className="upd-sec">最近运行日志（{logs.length} 行）</div>
+          {logs.length === 0
+            ? <div className="upd-muted">还没有日志</div>
+            : <pre className="upd-logs">{logs.slice().reverse().join('\n')}</pre>}
+          <button className="upd-btn" style={{ marginTop: 10 }} onClick={() => { void onLoadLogs() }}>刷新日志</button>
+        </div>
+      ) : null}
+
       {tab === 'news' ? (
         news === null
           ? <div className="upd-muted">还没有生成播报</div>
@@ -200,7 +223,7 @@ function badgeOf(result: string): { text: string; tone: string } {
 }
 
 /** 标签页定义。 */
-const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], ['config', '设置'], ['news', '播报']]
+const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], ['config', '设置'], ['news', '播报'], ['logs', '诊断']]
 
 /** 一条可更新项。 */
 function ItemRow({ item, busy, onUpdate, onRollback }: {

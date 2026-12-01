@@ -26,6 +26,8 @@ const CSS = `
 .upd-badge.ok { background:rgba(52,211,153,.13); color:#34d399; border-color:rgba(52,211,153,.25); }
 .upd-badge.err { background:rgba(255,61,110,.14); color:#ff7a9c; border-color:rgba(255,61,110,.3); }
 .upd-badge.idle { background:rgba(148,167,196,.1); color:#94a7c4; border-color:rgba(148,167,196,.22); }
+.upd-logs { margin:0; padding:11px 13px; border-radius:9px; background:#0a1526; border:1px solid #1b3050;
+  color:#94a7c4; font-size:11px; line-height:1.65; max-height:360px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
 .upd-btn { padding:5px 12px; border-radius:7px; border:1px solid #24405f; background:#102036;
   color:#e8eef8; cursor:pointer; font-size:12px; transition:all .18s; }
 .upd-btn:hover { background:#16294a; border-color:#ff3d6e; }

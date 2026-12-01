@@ -48,6 +48,11 @@ export async function fetchBroadcast(date?: string): Promise<{ date: string; con
   return await request(`broadcast${query}`)
 }
 
+/** 读取最近的运行日志。 */
+export async function fetchLogs(): Promise<{ lines: string[] }> {
+  return await request<{ lines: string[] }>('logs')
+}
+
 /** 更新配置。 */
 export async function patchConfig(patch: Partial<UpdaterConfig>): Promise<{ ok: boolean; config: UpdaterConfig }> {
   return await request('config', {
