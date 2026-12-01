@@ -424,10 +424,15 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       await adapters.market.waitReady()
       await tick()
     })().catch((error: unknown) => { logError('boot-tick', error) })
-    const timer = setInterval(() => { void tick() }, Math.max(1, state.config.checkIntervalMinutes) * 60_000)
+    // 每轮结束后按当前配置重排下一次：改检查间隔后最多再等一轮旧间隔，不用重启。
+    let timer: ReturnType<typeof setTimeout>
+    const scheduleNext = (): void => {
+      timer = setTimeout(() => { void tick().finally(scheduleNext) }, Math.max(10, state.config.checkIntervalSeconds) * 1000)
+    }
+    scheduleNext()
     // 排队项不会主动通知我们：有登记时每分钟看一眼，装完立刻落历史、放行后续更新。
     const pendingTimer = setInterval(() => { void settlePending() }, 60_000)
-    return () => { clearInterval(timer); clearInterval(pendingTimer) }
+    return () => { clearTimeout(timer); clearInterval(pendingTimer) }
   }, 'dsh-plugin-updater: scheduler')
 
   ctx.effect(() => {

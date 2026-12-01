@@ -35,10 +35,10 @@ test('配置文件损坏时 load 退回默认值', () => {
 
 test('load 先读盘，再用启动参数覆盖，其余项仍取磁盘值', () => {
   const dir = freshDir()
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoUpdate: false, checkIntervalMinutes: 30 }), 'utf8')
-  const config = new ConfigStore().load({ checkIntervalMinutes: 5 })
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ autoUpdate: false, checkIntervalSeconds: 300 }), 'utf8')
+  const config = new ConfigStore().load({ checkIntervalSeconds: 50 })
   assert.equal(config.autoUpdate, false)
-  assert.equal(config.checkIntervalMinutes, 5)
+  assert.equal(config.checkIntervalSeconds, 50)
   assert.equal(config.broadcastTime, DEFAULT_CONFIG.broadcastTime)
 })
 
@@ -49,7 +49,7 @@ test('patch 合并变更、返回完整配置，并按旧格式落盘', () => {
   const next = store.patch({ autoUpdate: false, broadcastModel: 'demo-model' })
   assert.equal(next.autoUpdate, false)
   assert.equal(next.broadcastModel, 'demo-model')
-  assert.equal(next.checkIntervalMinutes, DEFAULT_CONFIG.checkIntervalMinutes)
+  assert.equal(next.checkIntervalSeconds, DEFAULT_CONFIG.checkIntervalSeconds)
   assert.equal(
     readFileSync(join(dir, 'config.json'), 'utf8'),
     oldFormat({ ...DEFAULT_CONFIG, autoUpdate: false, broadcastModel: 'demo-model' }),
@@ -62,11 +62,11 @@ test('patch 拒绝非法值：回落默认值，未提供的项保留当前值',
   store.load()
   store.patch({ allowRestart: false, activeWindow: '09:00-18:00' })
   const next = store.patch({
-    allowRestart: 'yes', checkIntervalMinutes: 'abc', activeWindow: 5,
+    allowRestart: 'yes', checkIntervalSeconds: 'abc', activeWindow: 5,
     notifyMode: 'loud', broadcastModel: null, bogusKey: 1,
   })
   assert.equal(next.allowRestart, DEFAULT_CONFIG.allowRestart)
-  assert.equal(next.checkIntervalMinutes, DEFAULT_CONFIG.checkIntervalMinutes)
+  assert.equal(next.checkIntervalSeconds, DEFAULT_CONFIG.checkIntervalSeconds)
   assert.equal(next.activeWindow, DEFAULT_CONFIG.activeWindow)
   assert.equal(next.notifyMode, 'banner')
   assert.equal(next.broadcastModel, '')
@@ -84,13 +84,13 @@ test('patch 校验 broadcastTime 的 HH:MM 格式，全角冒号回落默认值'
   assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).broadcastTime, DEFAULT_CONFIG.broadcastTime)
 })
 
-test('patch 把检查间隔夹进 1..1440', () => {
+test('patch 把检查间隔夹进 10..86400', () => {
   freshDir()
   const store = new ConfigStore()
   store.load()
-  assert.equal(store.patch({ checkIntervalMinutes: 0 }).checkIntervalMinutes, 1)
-  assert.equal(store.patch({ checkIntervalMinutes: 99999 }).checkIntervalMinutes, 1440)
-  assert.equal(store.patch({ checkIntervalMinutes: 12.6 }).checkIntervalMinutes, 13)
+  assert.equal(store.patch({ checkIntervalSeconds: 0 }).checkIntervalSeconds, 10)
+  assert.equal(store.patch({ checkIntervalSeconds: 999999 }).checkIntervalSeconds, 86400)
+  assert.equal(store.patch({ checkIntervalSeconds: 12.6 }).checkIntervalSeconds, 13)
 })
 
 test('写出的文件只含配置字段，旧盘里的多余字段不再回写', () => {

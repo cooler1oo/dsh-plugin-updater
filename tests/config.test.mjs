@@ -32,7 +32,7 @@ test('格式非法时按全天放行，避免误停', () => {
 test('默认配置与约定一致', () => {
   assert.deepEqual(DEFAULT_CONFIG, {
     autoUpdate: true,
-    checkIntervalMinutes: 10,
+    checkIntervalSeconds: 30,
     activeWindow: '08:00-23:10',
     allowRestart: true,
     restartWhenIdleOnly: true,
@@ -50,7 +50,7 @@ test('默认配置与约定一致', () => {
 })
 
 test('normalizeConfig 缺失项落回默认值', () => {
-  assert.deepEqual(normalizeConfig({ checkIntervalMinutes: 30 }), { ...DEFAULT_CONFIG, checkIntervalMinutes: 30 })
+  assert.deepEqual(normalizeConfig({ checkIntervalSeconds: 120 }), { ...DEFAULT_CONFIG, checkIntervalSeconds: 120 })
 })
 
 test('normalizeConfig 接受非对象输入', () => {
@@ -60,16 +60,16 @@ test('normalizeConfig 接受非对象输入', () => {
 
 test('normalizeConfig 拒绝非法类型，逐项落回默认值', () => {
   const config = normalizeConfig({
-    autoUpdate: 'yes', checkIntervalMinutes: 'abc', activeWindow: 5,
+    autoUpdate: 'yes', checkIntervalSeconds: 'abc', activeWindow: 5,
     broadcastModel: null, notifyMode: 'loud',
   })
   assert.deepEqual(config, DEFAULT_CONFIG)
 })
 
-test('normalizeConfig 把检查间隔夹进 1..1440 并取整', () => {
-  assert.equal(normalizeConfig({ checkIntervalMinutes: 0 }).checkIntervalMinutes, 1)
-  assert.equal(normalizeConfig({ checkIntervalMinutes: 99999 }).checkIntervalMinutes, 1440)
-  assert.equal(normalizeConfig({ checkIntervalMinutes: 12.6 }).checkIntervalMinutes, 13)
+test('normalizeConfig 把检查间隔夹进 10..86400 并取整', () => {
+  assert.equal(normalizeConfig({ checkIntervalSeconds: 0 }).checkIntervalSeconds, 10)
+  assert.equal(normalizeConfig({ checkIntervalSeconds: 999999 }).checkIntervalSeconds, 86400)
+  assert.equal(normalizeConfig({ checkIntervalSeconds: 12.6 }).checkIntervalSeconds, 13)
 })
 
 test('保留期只接受 7..365 的整数，非法值落回默认 14', () => {

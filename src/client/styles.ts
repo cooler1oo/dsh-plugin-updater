@@ -2,7 +2,8 @@
 const STYLE_ID = 'dsh-plugin-updater-styles'
 
 const CSS = `
-.upd-root { padding:14px; font-size:13px; color:#e8eef8; }
+.upd-root { padding:14px 14px 72px; font-size:13px; color:#e8eef8; height:100%; box-sizing:border-box;
+  overflow-y:auto; overscroll-behavior:contain; }
 .upd-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; }
 .upd-title { font-size:15px; font-weight:600; }
 .upd-card { border-radius:11px; padding:16px 18px; margin-bottom:14px;

@@ -186,7 +186,7 @@ export function UpdaterPanel(): JSX.Element {
               共扫描 {snapshot?.total ?? 0} 个插件 · 最近检测 {checkedLabel}
             </div>
             <div className="upd-label" style={{ marginTop: 4 }}>
-              自动更新{config?.autoUpdate === true ? '已开启' : '已关闭'} · 每 {config?.checkIntervalMinutes ?? 10} 分钟检查一次
+              自动更新{config?.autoUpdate === true ? '已开启' : '已关闭'} · 每 {config?.checkIntervalSeconds ?? 30} 秒检查一次
             </div>
             <div className="upd-label" style={{ marginTop: 4 }}>
               历史记录：成功 {okCount} 次，失败 {failCount} 次
@@ -228,8 +228,8 @@ export function UpdaterPanel(): JSX.Element {
           <div className="upd-sec">基础设置</div>
           <Toggle label="自动更新" hint="开启后检测到新版本会自行安装" value={config.autoUpdate}
             onChange={(v) => { void onChange({ autoUpdate: v }) }} />
-          <NumberField label="检查间隔" hint="两次检查之间等待的分钟数" value={config.checkIntervalMinutes}
-            onChange={(v) => { void onChange({ checkIntervalMinutes: v }) }} />
+          <NumberField label="检查间隔" hint="两次检查之间等待的秒数（最短 10 秒）" value={config.checkIntervalSeconds}
+            onChange={(v) => { void onChange({ checkIntervalSeconds: v }) }} />
           <TextField label="活动时段" hint="该时段外不检查也不更新" value={config.activeWindow}
             onChange={(v) => { void onChange({ activeWindow: v }) }} />
           <RetentionField value={config.historyRetentionDays}
