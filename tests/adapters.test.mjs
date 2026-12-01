@@ -253,3 +253,31 @@ test('永久失败：状态为 permanent，不停整轮', async () => {
   assert.equal(historyEntries[0].status, 'permanent')
 })
 
+test('需重装：NOT_INSTALLED 走 pnpm 重装，成功后历史记为成功', async () => {
+  const reinstalled = []
+  const { runUpdate, calls, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'NOT_INSTALLED', message: '插件目录不存在' } }) },
+    pnpm: { reinstall: async (name, target) => { reinstalled.push([name, target]); return { ok: true, detail: 'stub' } } },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.deepEqual(reinstalled, [['dsh-pet', '1.1.0']])
+  assert.equal(calls.pnpm.length, 0, '重装不该再走普通直装')
+  assert.equal(result.ok, true)
+  assert.match(result.message, /重装/)
+  assert.equal(historyEntries[0].result, 'succeeded')
+})
+
+test('需重装：重装失败记为 reinstall-required，不是永久失败', async () => {
+  const { runUpdate, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'NOT_INSTALLED', message: '插件目录不存在' } }) },
+    pnpm: { reinstall: async () => ({ ok: false, detail: 'store 里也没有这个版本' }) },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'reinstall-required')
+  assert.equal(result.failureCode, 'NOT_INSTALLED')
+  assert.equal(result.needsRestart, false)
+  assert.equal(historyEntries[0].status, 'reinstall-required')
+})
+
+

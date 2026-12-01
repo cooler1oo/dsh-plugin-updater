@@ -1,13 +1,14 @@
 /**
  * 重启协调器适配层。
  *
- * 「插件被占用」（bundle-in-use）时，宿主拒绝替换文件，只有重启 DSH 才能
+ * 「插件被占用」时，宿主拒绝替换文件，只有重启 DSH 才能
  * 继续。整条链路要跨进程边界：本进程会死一次，新进程从磁盘状态接着跑。
  *
  * 阶段、迁移表与判定都在 deferred.ts；这里只负责跨进程的动作：先落盘再执行，
  * 保证进程被杀时状态不丢，以及 failed 状态启动时不再自动重演。
  */
 import { canTransition, crossedRestartBoundary, progress, register, verdict } from './deferred.ts'
+import { FAILURE_CODE } from './failure.ts'
 import type { DeferredState } from './deferred.ts'
 
 export type { Phase } from './deferred.ts'
@@ -126,7 +127,7 @@ async function continueFrom(
   if (!result.ok) {
     const failed = progress(state, 'failed', {
       attempts: state.attempts + 1,
-      failure: { code: 'UPDATE_FAILED', message: result.message ?? '更新失败' },
+      failure: { code: FAILURE_CODE.updateFailed, message: result.message ?? '更新失败' },
     })
     await store.save(failed)
     return failed

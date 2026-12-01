@@ -12,6 +12,7 @@ import type { DeferredQueue, Verdict } from './deferred.ts'
 import { verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
+import { outcome as classifyFailure } from './failure.ts'
 import { logInfo } from './log.ts'
 
 /**
@@ -60,11 +61,13 @@ export type RunUpdate = (name: string, trigger?: Trigger) => Promise<RunOutcome>
  */
 export function toHistoryEntry(outcome: UpdateOutcome, trigger: Trigger, durationMs?: number): HistoryEntry {
   const status: UpdateStatus = outcome.status ?? statusOf(outcome)
+  const action = outcome.result === 'failed' ? classifyFailure(outcome.failure) : undefined
   return {
     ...outcome,
     trigger,
     status,
     failureCode: outcome.failure?.code,
+    ...(action === undefined ? {} : { action }),
     needsRestart: status === 'restart-required',
     installedVersion: outcome.result === 'succeeded' ? outcome.to : outcome.from,
     ...(durationMs === undefined ? {} : { durationMs }),
@@ -177,19 +180,25 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       }
     }
 
-    // 市场通道失败时改用 pnpm 直装：市场会把几乎整个 node_modules 重装一遍，
-    // 撞上被运行中进程占用的原生模块就改名失败；直装只动有变化的包。
+    // 市场失败后按分类兜底：市场会把几乎整个 node_modules 重装一遍，撞上运行中
+    // 进程占用的原生模块就改名失败，直装只动有变化的包；目录被清空或包损坏时，
+    // 残留目录会让直装再撞一次 os error 145，只有先清掉再装才能修好。
     let final: UpdateOutcome = outcome
-    // 市场说「没装」说明插件目录已被清空：此时 pnpm 直装只会撞上「目录不是空的」
-    // 再失败一次（os error 145），修复要交给市场重装或重启时的启动修复。
-    const missing = outcome.failure?.code?.includes('NOT_INSTALLED') === true
-    if (outcome.result === 'failed' && item.target !== null && !missing) {
-      const direct = await pnpm.install(name, item.target)
-      log(`pnpm 直装兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
-      if (direct.ok) {
+    const action = classifyFailure(outcome.failure)
+    if (outcome.result === 'failed' && item.target !== null && action !== 'restart') {
+      const reinstall = pnpm.reinstall
+      const direct = action === 'reinstall'
+        ? (reinstall === undefined ? null : await reinstall(name, item.target))
+        : await pnpm.install(name, item.target)
+      if (direct !== null) {
+        log(`pnpm ${action === 'reinstall' ? '重装' : '直装'}兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
+      }
+      if (direct !== null && direct.ok) {
         final = {
           name, from: outcome.from, to: item.target, result: 'succeeded',
-          note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
+          note: action === 'reinstall'
+            ? '市场通道失败，已用 pnpm 重装，重启 DSH 后生效'
+            : '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
           finishedAt: new Date().toISOString(),
           ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
         }

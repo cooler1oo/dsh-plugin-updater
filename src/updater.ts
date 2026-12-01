@@ -10,6 +10,8 @@
  * "已排队"。
  */
 import type { UpdateItem } from './types.ts'
+import type { FailureAction } from './failure.ts'
+import { FAILURE_CODE, outcome as classifyFailure } from './failure.ts'
 
 /** 市场给出的"还在等谁"的信息。 */
 export interface OperationWait {
@@ -58,6 +60,8 @@ export interface UpdateOutcome {
   status?: UpdateStatus
   /** 失败码；成功时没有。 */
   failureCode?: string
+  /** 失败后该做什么；由 failure.ts 统一分类，调用方据此决定下一步。 */
+  action?: FailureAction
   /** 是否必须重启 DSH 才能完成。 */
   needsRestart?: boolean
   /** 本次尝试结束时的已装版本。 */
@@ -72,6 +76,7 @@ export interface UpdateOutcome {
  * - succeeded：已经装好
  * - retryable：稍后再试可能成功（市场忙、有会话占用）
  * - restart-required：文件被占用，必须重启 DSH 才能继续
+ * - reinstall-required：包已损坏或目录被清空，需要重装
  * - permanent：重试也不会好
  * - deferred：已排进市场/重启队列，还没执行
  * - skipped：市场认为无需动作，或插件不在可更新列表
@@ -80,15 +85,10 @@ export type UpdateStatus =
   | 'succeeded'
   | 'retryable'
   | 'restart-required'
+  | 'reinstall-required'
   | 'permanent'
   | 'deferred'
   | 'skipped'
-
-/** 需要等待重启才能继续的失败码。 */
-const NEEDS_RESTART = new Set(['bundle-in-use', 'RESTART_REQUIRED'])
-
-/** 可以稍后重试的失败码。 */
-const RETRYABLE = new Set(['OPERATION_BUSY', 'AGENTS_RUNNING', 'AGENT_BARRIER_LOST'])
 
 /**
  * 判断一个失败是否意味着"需要重启 DSH 才能完成"。
@@ -96,7 +96,7 @@ const RETRYABLE = new Set(['OPERATION_BUSY', 'AGENTS_RUNNING', 'AGENT_BARRIER_LO
  * @returns 是否属于重启类失败。
  */
 export function needsRestart(failure: Failure | undefined): boolean {
-  return failure !== undefined && NEEDS_RESTART.has(failure.code)
+  return classifyFailure(failure) === 'restart'
 }
 
 /**
@@ -105,8 +105,7 @@ export function needsRestart(failure: Failure | undefined): boolean {
  * @returns 是否可重试。
  */
 export function isRetryable(failure: Failure | undefined): boolean {
-  if (failure === undefined) return false
-  return failure.retryable === true || RETRYABLE.has(failure.code)
+  return classifyFailure(failure) === 'retry'
 }
 
 /**
@@ -120,9 +119,12 @@ export function statusOf(outcome: UpdateOutcome): UpdateStatus {
   if (outcome.result === 'succeeded') return 'succeeded'
   if (outcome.result === 'skipped') return 'skipped'
   if (outcome.result === 'deferred') return 'deferred'
-  if (needsRestart(outcome.failure)) return 'restart-required'
-  if (isRetryable(outcome.failure)) return 'retryable'
-  return 'permanent'
+  switch (classifyFailure(outcome.failure)) {
+    case 'restart': return 'restart-required'
+    case 'reinstall': return 'reinstall-required'
+    case 'retry': return 'retryable'
+    default: return 'permanent'
+  }
 }
 
 /**
@@ -164,7 +166,7 @@ export async function updateOne(
       ...base,
       result: 'failed',
       finishedAt: new Date().toISOString(),
-      failure: { code: 'START_FAILED', message: error instanceof Error ? error.message : String(error) },
+      failure: { code: FAILURE_CODE.startFailed, message: error instanceof Error ? error.message : String(error) },
     }
   }
 
@@ -199,7 +201,7 @@ export async function updateOne(
         ...base,
         result: 'failed',
         finishedAt: new Date().toISOString(),
-        failure: state.failure ?? { code: 'UPDATE_FAILED', message: `操作进入 ${state.state} 状态` },
+        failure: state.failure ?? { code: FAILURE_CODE.updateFailed, message: `操作进入 ${state.state} 状态` },
       }
     }
     // 市场挂着等 agent 让出：交给它自己继续，我们不再阻塞。
@@ -217,6 +219,6 @@ export async function updateOne(
     ...base,
     result: 'failed',
     finishedAt: new Date().toISOString(),
-    failure: { code: 'UPDATE_TIMEOUT', message: '等待更新完成超时' },
+    failure: { code: FAILURE_CODE.updateTimeout, message: '等待更新完成超时' },
   }
 }

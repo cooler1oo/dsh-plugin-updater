@@ -10,6 +10,7 @@ import { dataDir } from './state-file.ts'
 import type { MarketClient } from './detector.ts'
 import type { UpdateApi } from './updater.ts'
 import { logInfo } from './log.ts'
+import { FAILURE_CODE, httpFailureCode } from './failure.ts'
 
 /**
  * 让 Node 的 fetch 优先走 IPv4。
@@ -93,7 +94,7 @@ function pickFailure(body: unknown): { code: string; message: string; retryable?
   const failure = (body as { failure?: unknown } | null)?.failure
   if (failure === null || failure === undefined || typeof failure !== 'object') return undefined
   const f = failure as { code?: unknown; message?: unknown; retryable?: unknown }
-  const code = typeof f.code === 'string' ? f.code : 'UPDATE_FAILED'
+  const code = typeof f.code === 'string' ? f.code : FAILURE_CODE.updateFailed
   const message = typeof f.message === 'string' ? f.message : code
   const retryable = typeof f.retryable === 'boolean' ? f.retryable : undefined
   return retryable === undefined ? { code, message } : { code, message, retryable }
@@ -156,7 +157,7 @@ export function createUpdateApi(): UpdateApi {
       const failure = pickFailure(body) ?? pickFailure(body?.operation)
       const wait = pickWait(body?.operation)
       if (!res.ok && failure === undefined) {
-        return { operationId: null, state, failure: { code: `HTTP_${res.status}`, message: `市场返回 HTTP ${res.status}` } }
+        return { operationId: null, state, failure: { code: httpFailureCode(res.status), message: `市场返回 HTTP ${res.status}` } }
       }
       const started: { operationId: string | null; state: string; wait?: { reason: string; activeCount: number } | null; failure?: { code: string; message: string; retryable?: boolean } } = { operationId, state }
       if (wait !== null) started.wait = wait

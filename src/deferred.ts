@@ -6,6 +6,7 @@
  * 的规则，改一处容易漏另一处；这里收成一套阶段、一张迁移表和一次判定，
  * 两个来源只做适配：登记到各自存储、执行各自的动作。
  */
+import { FAILURE_CODE, queuedFailureCode } from './failure.ts'
 
 /** 延迟更新的阶段；drain 只用 pending 与收尾结果，restart 走完整链路。 */
 export type Phase =
@@ -168,7 +169,7 @@ export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
   if (state.phase === 'failed') {
     return {
       kind: 'failed',
-      code: state.failure?.code ?? 'DEFERRED_FAILED',
+      code: state.failure?.code ?? FAILURE_CODE.deferredFailed,
       message: state.failure?.message ?? '延迟更新已失败',
     }
   }
@@ -181,15 +182,15 @@ export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
     }
     if (!facts.opFound) {
       // 操作记录只活在市场进程里：查不到就说明那次排队已经不可能再执行。
-      return { kind: 'failed', code: 'PENDING_LOST', message: '排队登记已失效：宿主重启过，这次更新没落地' }
+      return { kind: 'failed', code: FAILURE_CODE.pendingLost, message: '排队登记已失效：宿主重启过，这次更新没落地' }
     }
     if (facts.opState === 'succeeded') return { kind: 'succeeded', to: facts.installed ?? state.target }
     if (facts.opState === 'failed' || facts.opState === 'cancelled' || facts.opState === 'rolled-back') {
-      return { kind: 'failed', code: `QUEUED_${facts.opState.toUpperCase()}`, message: `排队更新最终${facts.opState}` }
+      return { kind: 'failed', code: queuedFailureCode(facts.opState), message: `排队更新最终${facts.opState}` }
     }
     // 时间戳损坏（NaN）也按超时处理，否则会永远拦着后续更新。
     if (!Number.isFinite(facts.ageMs) || facts.ageMs >= facts.staleMs) {
-      return { kind: 'failed', code: 'PENDING_TIMEOUT', message: '排队更新超时仍未落地' }
+      return { kind: 'failed', code: FAILURE_CODE.pendingTimeout, message: '排队更新超时仍未落地' }
     }
     return { kind: 'wait', reason: '市场还没执行完这次排队' }
   }
