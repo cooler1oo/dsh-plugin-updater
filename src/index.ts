@@ -15,9 +15,8 @@ import { rollbackOptions } from './rollback-plan.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
-import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
-import { drainState } from './pending.ts'
-import { createDeferredQueue, verdict } from './deferred.ts'
+import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
+import { createDeferredQueue } from './deferred.ts'
 import { collectNotes, generateWithRetry, backfillPending, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
@@ -27,7 +26,7 @@ import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { MachineActions } from './restart-machine.ts'
 import { createAdapters } from './adapters.ts'
-import { createRunUpdate, settleDeferred, repairRemoved, STALE_PENDING_MS } from './update-flow.ts'
+import { createRunUpdate, drainDecision, settleDeferred, repairRemoved } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
@@ -52,10 +51,12 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const state = new UpdaterState(configStore.load(config))
   const adapters = createAdapters()
   const changelog = createChangelogClient(baseUrl)
-  const restartStore = createStateStore()
+  // 一份待办一个存储实例：排队文件与重启文件共用同一套读写。
+  const pendingStore = createDeferredStore(PENDING_FILE)
+  const restartStore = createDeferredStore(RESTART_FILE)
   // drain 与 restart 是同一个延迟更新接口的两个适配：登记按来源分派到各自存储。
   const deferred = createDeferredQueue({
-    drain: { read: readPending, write: writePending, clear: clearPendingUpdate },
+    drain: pendingStore,
     restart: { register: (name, target) => schedule(restartStore, name, target) },
   })
 
@@ -214,6 +215,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         rollbackVersions: (name) => rollbackOptions(state.history, name, new Date()),
         changelog: async (name, target) => await changelog.fetch(name, target),
         history: async () => await adapters.history.load(),
+        stores: { pending: pendingStore, restart: restartStore },
         broadcast: async (date) => {
           const target = date ?? daily.today()
           const content = readBroadcast(target, `${target}-插件更新播报.md`)
@@ -311,26 +313,16 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     // 定时器与巡查都会调收尾：单轮最坏要等两分钟，不串行就会并发重入、互相覆盖历史。
     let settling = false
     const settlePendingNow = async (): Promise<void> => {
-      const pending = readPending()
+      const pending = await pendingStore.load()
       if (pending === null) return
       try {
-        const op = await adapters.market.operationState(pending.operationId)
-        const installed = (await adapters.market.installedVersions())?.[pending.name] ?? null
-        const decision = verdict(drainState(pending), {
-          opState: op?.state ?? 'unknown',
-          opFound: op !== null,
-          installed: typeof installed === 'string' ? installed : null,
-          boot: '',
-          hasActiveSessions: false,
-          ageMs: Date.now() - Date.parse(pending.since),
-          staleMs: STALE_PENDING_MS,
-        })
+        const decision = await drainDecision(adapters.market, pending)
         if (decision.kind === 'wait' || decision.kind === 'continue') return
         // 排队项是市场自己在关机时执行的：它失败后删掉了插件也不会告诉我们，只能这里补。
-        if (decision.kind === 'failed') await repairRemoved(adapters, pending.name, pending.from, logInfo)
+        if (decision.kind === 'failed') await repairRemoved(adapters, pending.packageName, pending.from ?? '', logInfo)
         state.setHistory(await settleDeferred(adapters.history, pending, decision))
-        clearPendingUpdate()
-        logInfo(`排队更新收尾 ${pending.name}：${decision.kind}`)
+        await pendingStore.clear()
+        logInfo(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
       } catch (error) {
         logError('settlePending', error)
       }

@@ -21,7 +21,7 @@ function outcome(result, extra = {}) {
 function setup(overrides = {}) {
   const state = new UpdaterState(DEFAULT_CONFIG)
   state.setSnapshot({ checkedAt: new Date().toISOString(), items: [{ ...ITEM }], total: 1 })
-  const calls = { pnpm: [], restore: [], scheduled: [], workspace: 0, updates: 0 }
+  const calls = { pnpm: [], restore: [], scheduled: [], workspace: 0, updates: 0, installed: 0, operation: 0 }
   const log = []
   const box = { current: null }
   const historyEntries = []
@@ -29,8 +29,8 @@ function setup(overrides = {}) {
     market: {
       detect: async () => state.snapshot,
       update: async () => { calls.updates += 1; return outcome('succeeded') },
-      operationState: async () => null,
-      installedVersions: async () => ({}),
+      operationState: async () => { calls.operation += 1; return { state: 'running' } },
+      installedVersions: async () => { calls.installed += 1; return {} },
       waitReady: async () => true,
       rollback: async () => ({ ok: true }),
     },
@@ -59,9 +59,9 @@ function setup(overrides = {}) {
   Object.assign(adapters.history, overrides.history ?? {})
   const deferred = createDeferredQueue({
     drain: {
-      read: () => box.current,
-      write: (pending) => { box.current = pending },
-      clear: () => { box.current = null },
+      load: async () => box.current,
+      save: overrides.drainSave ?? (async (state) => { box.current = state }),
+      clear: async () => { box.current = null },
     },
     restart: {
       register: overrides.restartRegister
@@ -106,7 +106,7 @@ test('市场排队：记录操作 id 并停住本轮，不写历史', async () =
   })
   const result = await runUpdate('dsh-pet', 'auto')
   assert.equal(result.halted, true)
-  assert.equal(box.current.name, 'dsh-pet')
+  assert.equal(box.current.packageName, 'dsh-pet')
   assert.equal(box.current.operationId, 'op1')
   assert.equal(Number.isFinite(Date.parse(box.current.since)), true)
   assert.equal(historyEntries.length, 0)
@@ -158,26 +158,102 @@ test('市场忙：不排重启，halted 让整轮停下', async () => {
   assert.equal(result.halted, true)
 })
 
-test('新鲜排队登记：直接拦下，不再打市场', async () => {
+test('新鲜排队登记：每次先打市场确认，操作还在跑就拦下', async () => {
   const { runUpdate, calls, box } = setup()
-  box.current = { name: 'other', operationId: 'op9', from: '1', to: '2', note: '排队中', since: new Date().toISOString() }
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, false)
   assert.equal(result.halted, true)
   assert.equal(calls.updates, 0)
+  // 判定要现场问市场两问：已装版本与操作状态各一次。
+  assert.equal(calls.installed, 1)
+  assert.equal(calls.operation, 1)
 })
 
-test('过期排队登记：清掉后继续更新', async () => {
-  const { runUpdate, calls, box, log } = setup()
+test('排队登记市场答不上来（unknown）：继续等，不清登记', async () => {
+  const { runUpdate, calls, box } = setup({ market: { operationState: async () => ({ state: 'unknown' }) } })
   box.current = {
-    name: 'other', operationId: 'op9', from: '1', to: '2', note: '排队中',
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.halted, true)
+  assert.notEqual(box.current, null)
+  assert.equal(calls.updates, 0)
+})
+
+test('排队登记已成功：守卫补写一条历史并清登记，本轮继续更新', async () => {
+  const { runUpdate, box, calls, historyEntries } = setup({ market: { operationState: async () => ({ state: 'succeeded' }) } })
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
+  const result = await runUpdate('dsh-pet')
+  assert.equal(box.current, null)
+  assert.equal(historyEntries.length, 2)
+  const settled = historyEntries.find((entry) => entry.name === 'other')
+  assert.equal(settled.result, 'succeeded')
+  assert.equal(settled.installedVersion, '2')
+  assert.equal(result.ok, true)
+  assert.equal(calls.updates, 1)
+})
+
+test('排队登记已失败：守卫补写失败历史并清登记，本轮继续更新', async () => {
+  const { runUpdate, box, calls, historyEntries } = setup({ market: { operationState: async () => ({ state: 'failed' }) } })
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
+  const result = await runUpdate('dsh-pet')
+  assert.equal(box.current, null)
+  const settled = historyEntries.find((entry) => entry.name === 'other')
+  assert.equal(settled.result, 'failed')
+  assert.equal(settled.failureCode, 'QUEUED_FAILED')
+  assert.equal(historyEntries.length, 2)
+  assert.equal(calls.updates, 1)
+  assert.equal(result.ok, true)
+})
+
+test('排队登记落盘失败：不抛穿本次更新，只记日志', async () => {
+  const { runUpdate, log } = setup({
+    market: { update: async () => outcome('deferred', { operationId: 'op1', note: '等会话空闲' }) },
+    drainSave: async () => { throw new Error('磁盘满') },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, true)
+  assert.equal(result.halted, true)
+  assert.ok(log.some((line) => line.includes('落盘失败')))
+})
+
+test('过期排队登记：补记超时历史、清掉后继续更新', async () => {
+  const { runUpdate, calls, box, historyEntries } = setup()
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', attempts: 0, updatedAt: new Date().toISOString(),
     since: new Date(Date.now() - STALE_PENDING_MS - 1000).toISOString(),
   }
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, true)
   assert.equal(box.current, null)
   assert.equal(calls.updates, 1)
-  assert.ok(log.some((line) => line.includes('过期')))
+  const settled = historyEntries.find((entry) => entry.name === 'other')
+  assert.equal(settled.failureCode, 'PENDING_TIMEOUT')
+  assert.equal(historyEntries.length, 2)
+})
+
+test('排队登记在市场查不到操作：当作已丢失，清掉后继续更新', async () => {
+  const { runUpdate, calls, box } = setup({ market: { operationState: async () => null } })
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, true)
+  assert.equal(box.current, null)
+  assert.equal(calls.updates, 1)
 })
 
 test('暂缓版本：找不到 profile 文件时记日志但不阻断', async () => {

@@ -10,7 +10,8 @@ import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
 import type { RollbackOption } from './rollback-plan.ts'
 import type { ChangelogResult } from './changelog.ts'
-import { readPending, readRestartPending } from './state-file.ts'
+import type { DeferredStore } from './deferred.ts'
+import { pendingView, restartView } from './state-file.ts'
 
 /**
  * 路由前缀。
@@ -55,6 +56,8 @@ export interface RouteDeps {
   changelog: (name: string, target?: string) => Promise<ChangelogResult>
   /** 读取历史。 */
   history: () => Promise<HistoryEntry[]>
+  /** 两个待办存储：与协调器、收尾逻辑共用同一实例。 */
+  stores: { pending: DeferredStore; restart: DeferredStore }
   /** 读取某天的播报。 */
   broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
   /** 列出可读的播报日期。 */
@@ -144,9 +147,11 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', () => ({
+  get('status', async () => ({
     snapshot: state.snapshot, config: state.config, history: state.history,
-    pending: readPending(), restart: readRestartPending(), build: BUILD_STAMP,
+    pending: pendingView(await deps.stores.pending.load()),
+    restart: restartView(await deps.stores.restart.load()),
+    build: BUILD_STAMP,
   }))
   post('refresh', async () => ({ snapshot: await deps.refresh() }))
   post('update', async body => {
