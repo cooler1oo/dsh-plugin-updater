@@ -1,0 +1,74 @@
+/** 前端访问 host 的 HTTP 封装。 */
+import type { HistoryEntry } from '../history.ts'
+import type { Snapshot, UpdaterConfig } from '../types.ts'
+import type { ProviderCatalog } from '../llm.ts'
+
+/** 状态响应体。 */
+export interface StatusResponse {
+  snapshot: Snapshot
+  config: UpdaterConfig
+  history: HistoryEntry[]
+  /** 已排进市场队列、还没落地的更新；没有时为 null。 */
+  pending?: { name: string; operationId: string; note: string; since: string } | null
+  /** 必须重启 DSH 才能继续的更新；没有时为 null。 */
+  restart?: { name: string; target: string; attempts: number } | null
+}
+
+/** 请求 JSON。 */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/plugins/dsh-plugin-updater/${path}`, { cache: 'no-store', ...init })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return await res.json() as T
+}
+
+/** 读取当前状态。 */
+export async function fetchStatus(): Promise<StatusResponse> {
+  return await request<StatusResponse>('status')
+}
+
+/** 触发一次检测。 */
+export async function refresh(): Promise<{ snapshot: Snapshot }> {
+  return await request<{ snapshot: Snapshot }>('refresh', { method: 'POST' })
+}
+
+/** 更新一个插件。 */
+export async function updatePlugin(name: string): Promise<{ ok: boolean; message?: string }> {
+  return await request('update', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+  })
+}
+
+/** 依次更新全部可更新插件。 */
+export async function updateAll(): Promise<{ ok: boolean; done: number; message?: string }> {
+  return await request('update-all', { method: 'POST' })
+}
+
+/** 回退一个插件。 */
+export async function rollbackPlugin(name: string): Promise<{ ok: boolean; message?: string }> {
+  return await request('rollback', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+  })
+}
+
+/** 读取某天的播报。 */
+export async function fetchBroadcast(date?: string): Promise<{ date: string; content: string } | null> {
+  const query = date === undefined ? '' : `?date=${encodeURIComponent(date)}`
+  return await request(`broadcast${query}`)
+}
+
+/** 读取宿主当前可用的模型提供商与模型。 */
+export async function fetchModels(): Promise<{ providers: ProviderCatalog[] }> {
+  return await request<{ providers: ProviderCatalog[] }>('models')
+}
+
+/** 读取最近的运行日志。 */
+export async function fetchLogs(): Promise<{ lines: string[] }> {
+  return await request<{ lines: string[] }>('logs')
+}
+
+/** 更新配置。 */
+export async function patchConfig(patch: Partial<UpdaterConfig>): Promise<{ ok: boolean; config: UpdaterConfig }> {
+  return await request('config', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  })
+}

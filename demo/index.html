@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>插件更新台 · 界面 Demo</title>
+<style>
+  :root {
+    --bg: #060d1a; --bg-2: #0b1728; --bg-3: #102036; --bg-4: #16294a;
+    --text: #e8eef8; --text-2: #94a7c4; --text-3: #5d7396;
+    --border: #1b3050; --border-2: #24405f;
+    --rose: #ff3d6e; --rose-2: #ff7a9c; --rose-dim: rgba(255,61,110,.14);
+    --blue: #2f6fd0; --blue-2: #5b9bf0;
+    --ok: #34d399; --warn: #fbbf24; --err: #ff3d6e;
+    --radius: 10px;
+    --shadow: 0 12px 32px rgba(0,0,0,.55);
+    --glow: 0 0 0 1px rgba(255,61,110,.35), 0 0 24px rgba(255,61,110,.16);
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; color:var(--text);
+    font: 14px/1.65 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background:
+      radial-gradient(1200px 600px at 12% -10%, rgba(47,111,208,.16), transparent 60%),
+      radial-gradient(900px 500px at 88% 8%, rgba(255,61,110,.10), transparent 62%),
+      var(--bg);
+    min-height:100vh; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 30px 20px 70px; position:relative; z-index:1; }
+
+  /* 背景漂浮光点 */
+  .dots { position:fixed; inset:0; pointer-events:none; z-index:0; overflow:hidden; }
+  .dot { position:absolute; width:3px; height:3px; border-radius:50%;
+    background:var(--rose); opacity:.28; animation: float 14s linear infinite; }
+  .dot.b { background:var(--blue-2); opacity:.22; }
+  @keyframes float {
+    0% { transform: translateY(0) scale(1); opacity:0; }
+    12% { opacity:.35; }
+    88% { opacity:.2; }
+    100% { transform: translateY(-140px) scale(.6); opacity:0; }
+  }
+
+  h1 { font-size: 21px; margin: 0 0 6px; letter-spacing:-.01em;
+    background: linear-gradient(92deg, #ffffff 10%, var(--rose-2) 55%, var(--blue-2) 95%);
+    -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .lead { color: var(--text-2); margin: 0 0 24px; font-size: 13px; }
+
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:22px;
+    border-bottom:1px solid var(--border); padding-bottom:13px; }
+  .tab { padding:7px 15px; border-radius:8px; background:transparent; color:var(--text-2);
+    cursor:pointer; border:1px solid transparent; font-size:13px; transition:all .2s ease; position:relative; }
+  .tab:hover { color:var(--text); background:var(--bg-3); }
+  .tab.on { color:var(--rose-2); border-color:var(--border-2); background:var(--bg-3); }
+  .tab.on::after { content:''; position:absolute; left:14px; right:14px; bottom:-14px; height:2px;
+    background:linear-gradient(90deg, var(--rose), var(--rose-2)); border-radius:2px;
+    animation: slidein .28s ease; }
+  @keyframes slidein { from { transform:scaleX(.2); opacity:0 } to { transform:scaleX(1); opacity:1 } }
+
+  .panel { display:none; }
+  .panel.on { display:block; animation: rise .3s cubic-bezier(.2,.7,.3,1); }
+  @keyframes rise { from { opacity:0; transform: translateY(8px) } to { opacity:1; transform:none } }
+
+  .card { background: linear-gradient(180deg, var(--bg-2), rgba(11,23,40,.86));
+    border:1px solid var(--border); border-radius:var(--radius); padding:20px 22px; }
+  .muted { color: var(--text-3); font-size:12px; }
+  .kicker { font-size:11px; letter-spacing:.1em; color:var(--text-3); margin-bottom:10px;
+    text-transform:uppercase; }
+
+  .btn { padding:6px 14px; border-radius:7px; border:1px solid var(--border-2);
+    background:var(--bg-3); color:var(--text); cursor:pointer; font-size:13px;
+    transition: all .18s ease; }
+  .btn:hover { background:var(--bg-4); border-color:var(--rose); color:#fff; }
+  .btn.primary { background:linear-gradient(135deg, var(--rose), #d92a55); border-color:transparent;
+    color:#fff; font-weight:600; box-shadow: 0 4px 16px rgba(255,61,110,.28); }
+  .btn.primary:hover { filter:brightness(1.1); box-shadow: 0 6px 22px rgba(255,61,110,.4); transform:translateY(-1px); }
+
+  .badge { font-size:11px; padding:2.5px 9px; border-radius:999px; font-weight:500;
+    background:rgba(91,155,240,.13); color:var(--blue-2); border:1px solid rgba(91,155,240,.22); }
+  .badge.warn { background:rgba(251,191,36,.13); color:var(--warn); border-color:rgba(251,191,36,.25); }
+  .badge.ok { background:rgba(52,211,153,.13); color:var(--ok); border-color:rgba(52,211,153,.25); }
+  .badge.err { background:var(--rose-dim); color:var(--rose-2); border-color:rgba(255,61,110,.3);
+    animation: pulse 2.4s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity:.85 } 50% { opacity:1; box-shadow:0 0 0 3px rgba(255,61,110,.09) } }
+
+  .row { display:flex; align-items:center; justify-content:space-between; gap:14px;
+    padding:14px 16px; background:var(--bg-3); border-radius:9px;
+    border:1px solid transparent; transition: all .2s ease; }
+  .row + .row { margin-top:8px; }
+  .row:hover { border-color:var(--border-2); background:var(--bg-4); transform:translateX(2px); }
+  .name { font-weight:600; font-size:13.5px; }
+  .ver { color:var(--text-2); font-size:12px; margin-top:3px; font-variant-numeric:tabular-nums; }
+  .ver b { color:var(--rose-2); font-weight:600; }
+
+  /* ① 卡片 */
+  .plugcard { max-width:540px; background:linear-gradient(160deg, #0d1c30 0%, #0a1526 55%, #101c30 100%);
+    border:1px solid var(--border-2); border-radius:14px; overflow:hidden;
+    box-shadow: var(--shadow); transition: all .28s cubic-bezier(.2,.7,.3,1); }
+  .plugcard:hover { transform:translateY(-3px); box-shadow: var(--glow), var(--shadow); }
+  .plugcard-head { display:flex; align-items:center; gap:13px; padding:17px 19px;
+    border-bottom:1px solid var(--border); }
+  .logo { width:40px;height:40px;border-radius:11px;display:grid;place-items:center;
+    background:linear-gradient(135deg, var(--rose) 0%, #b81f45 55%, var(--blue) 130%);
+    color:#fff; font-size:20px; font-weight:700; box-shadow:0 4px 14px rgba(255,61,110,.3);
+    transition: transform .4s ease; }
+  .plugcard:hover .logo { transform: rotate(180deg); }
+  .plugcard-body { padding:19px; display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  .bignum { font-size:40px; font-weight:700; line-height:1; letter-spacing:-.03em;
+    background:linear-gradient(180deg, #fff, var(--rose-2));
+    -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .plugcard-foot { padding:13px 19px; border-top:1px solid var(--border);
+    display:flex; justify-content:space-between; align-items:center; background:rgba(6,13,26,.5); }
+
+  /* 进度条 */
+  .bar { height:3px; border-radius:99px; background:var(--bg-4); overflow:hidden; margin-top:14px; }
+  .bar > i { display:block; height:100%; width:62%; border-radius:99px;
+    background:linear-gradient(90deg, var(--rose), var(--rose-2), var(--blue-2));
+    background-size:200% 100%; animation: shimmer 2.2s linear infinite; }
+  @keyframes shimmer { 0% { background-position:0% 0 } 100% { background-position:200% 0 } }
+
+  /* ③ 配置 */
+  .cfg-item { display:flex; align-items:center; justify-content:space-between; gap:20px;
+    padding:12px 0; border-bottom:1px solid var(--border); }
+  .cfg-item:last-child { border-bottom:none; }
+  .cfg-label { font-size:13px; }
+  .cfg-hint { color:var(--text-3); font-size:11.5px; margin-top:2px; max-width:440px; }
+  input[type=text], input[type=number], select {
+    background:var(--bg-3); border:1px solid var(--border-2); color:var(--text);
+    padding:6px 11px; border-radius:7px; font-size:13px; min-width:150px; transition:border-color .18s; }
+  input:focus, select:focus { outline:none; border-color:var(--rose); }
+  .switch { width:42px;height:23px;border-radius:999px;background:var(--bg-4);position:relative;
+    cursor:pointer; transition:background .25s ease; flex:0 0 auto; }
+  .switch::after { content:''; position:absolute; top:2.5px; left:2.5px; width:18px;height:18px;
+    border-radius:50%; background:var(--text-3); transition:all .25s cubic-bezier(.2,.8,.3,1); }
+  .switch.on { background:linear-gradient(90deg, rgba(255,61,110,.75), rgba(255,61,110,.4)); }
+  .switch.on::after { left:21px; background:#fff; box-shadow:0 0 8px rgba(255,255,255,.5); }
+
+  /* ④ 播报 */
+  .toast { position:relative; max-width:430px; overflow:hidden;
+    background:linear-gradient(135deg, #142743 0%, #0d1a2e 60%, #1a2436 100%);
+    border:1px solid var(--border-2); border-radius:12px; padding:16px 18px;
+    box-shadow:var(--shadow); cursor:pointer; transition: all .26s cubic-bezier(.2,.7,.3,1); }
+  .toast::before { content:''; position:absolute; left:0; top:0; bottom:0; width:3px;
+    background:linear-gradient(180deg, var(--rose), var(--blue-2)); }
+  .toast:hover { transform: translateY(-2px) scale(1.008); border-color:var(--rose);
+    box-shadow: var(--glow), var(--shadow); }
+  .toast-title { font-weight:600; margin-bottom:4px; display:flex; align-items:center; gap:8px; }
+  .toast-meta { color:var(--text-2); font-size:12px; }
+  .newdot { width:6px;height:6px;border-radius:50%;background:var(--rose);
+    box-shadow:0 0 0 0 rgba(255,61,110,.7); animation: ping 1.9s ease-out infinite; }
+  @keyframes ping { 0% { box-shadow:0 0 0 0 rgba(255,61,110,.55) } 70% { box-shadow:0 0 0 7px rgba(255,61,110,0) } 100% { box-shadow:0 0 0 0 rgba(255,61,110,0) } }
+
+  .news { margin-top:20px; background:linear-gradient(180deg, #0c1a2d, #091425);
+    border:1px solid var(--border); border-radius:12px; padding:28px 32px; max-width:800px;
+    box-shadow: var(--shadow); }
+  .news h2 { font-size:18px; margin:0 0 5px; letter-spacing:-.01em; }
+  .news .date { color:var(--text-3); font-size:12px; margin-bottom:6px; }
+  .news .summary { color:var(--text-2); font-size:13px; padding:12px 0 18px;
+    border-bottom:1px solid var(--border); margin-bottom:6px; }
+  .news h3 { font-size:14.5px; margin:24px 0 10px; color:var(--rose-2);
+    display:flex; align-items:center; gap:8px; }
+  .news h3::before { content:''; width:3px; height:14px; border-radius:2px;
+    background:linear-gradient(180deg, var(--rose), var(--blue-2)); }
+  .news h4 { font-size:13.5px; margin:18px 0 6px; color:var(--text);
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .news p { margin:9px 0; color:var(--text-2); font-size:13px; }
+  .news p b { color:var(--text); font-weight:600; }
+  .news ul { margin:8px 0 8px 2px; padding-left:18px; }
+  .news li { margin:6px 0; color:var(--text-2); font-size:13px; }
+  .news li b { color:var(--text); }
+  .news code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size:12px;
+    background:rgba(91,155,240,.1); color:var(--blue-2); padding:1px 5px; border-radius:4px; }
+  .news .term { background:linear-gradient(90deg, rgba(255,61,110,.07), rgba(255,61,110,.02));
+    border-left:3px solid var(--rose); padding:12px 16px; border-radius:0 8px 8px 0;
+    margin:14px 0; font-size:12.5px; color:var(--text-2); }
+  .news .term b { color:var(--rose-2); }
+  .news .meta-row { display:flex; flex-wrap:wrap; gap:16px; margin-top:22px; padding-top:16px;
+    border-top:1px solid var(--border); color:var(--text-3); font-size:11.5px; }
+</style>
+</head>
+<body>
+<div class="dots" id="dots"></div>
+<div class="wrap">
+  <h1>插件更新台 · 界面 Demo</h1>
+  <p class="lead">四个界面用假数据演示。配色为深蓝底 + 红粉强调，含动效（悬停、进度流光、徽标呼吸、入口滑入）。</p>
+
+  <div class="tabs">
+    <div class="tab on" data-p="card">① 插件卡片</div>
+    <div class="tab" data-p="detail">② 详情页</div>
+    <div class="tab" data-p="config">③ 配置面板</div>
+    <div class="tab" data-p="news">④ 播报推送与阅读</div>
+  </div>
+
+  <!-- ① 卡片 -->
+  <div class="panel on" id="p-card">
+    <div class="kicker">在 DSH 插件页看到的卡片</div>
+    <div class="plugcard">
+      <div class="plugcard-head">
+        <div class="logo">⟳</div>
+        <div>
+          <div style="font-weight:600">插件更新台</div>
+          <div class="muted">自动更新本机插件，每天生成中文播报</div>
+        </div>
+        <span class="badge ok" style="margin-left:auto">运行中</span>
+      </div>
+      <div class="plugcard-body">
+        <div>
+          <div class="bignum">3</div>
+          <div class="muted" style="margin-top:4px">个插件可更新</div>
+          <div class="bar"><i></i></div>
+          <div class="muted" style="font-size:11px;margin-top:6px">正在更新 dsh-cost-meter（第 2 / 3 个）</div>
+        </div>
+        <div style="text-align:right;color:var(--text-2);font-size:12px">
+          上次检查<br><span style="color:var(--text)">2 分钟前</span>
+        </div>
+      </div>
+      <div class="plugcard-foot">
+        <span class="muted">自动更新已开启 · 23:10 生成播报</span>
+        <button class="btn primary">查看详情</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 详情页 -->
+  <div class="panel" id="p-detail">
+    <div class="kicker">点开卡片后看到的列表</div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+        <div><b>可更新的插件</b> <span class="muted" style="margin-left:6px">共 3 个</span></div>
+        <button class="btn primary">全部更新</button>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">billion-context</div>
+          <div class="ver"><b>0.1.217 → 0.1.218</b> · 会话上下文压缩 · 本次为补丁修复</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px">
+          <span class="badge warn">发布未满 24h</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">dsh-cost-meter</div>
+          <div class="ver"><b>1.9.98 → 1.9.100</b> · 额度用量统计 · 跨两个小版本</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px">
+          <span class="badge warn">发布未满 24h</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <div class="name">dsh-mobile-plugin</div>
+          <div class="ver"><b>0.5.145 → 0.5.146</b> · 手机端接入 · 本次为补丁修复</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:9px">
+          <span class="badge">可立即更新</span>
+          <button class="btn">更新</button>
+        </div>
+      </div>
+
+      <div style="margin-top:24px">
+        <div class="kicker">需要你留意</div>
+        <div class="row">
+          <div>
+            <div class="name">dsh-ops</div>
+            <div class="ver">当前版本被运行中的会话占用，需重启 DSH 后才能替换 · 已排入自动队列</div>
+          </div>
+          <span class="badge err">等待重启</span>
+        </div>
+      </div>
+
+      <div style="margin-top:24px">
+        <div class="kicker">最近记录</div>
+        <div class="row">
+          <div>
+            <div class="name">dsh-synapse</div>
+            <div class="ver">0.5.11 → 0.5.13 · 今天 14:02 · 用时 18 秒</div>
+          </div>
+          <span class="badge ok">成功</span>
+        </div>
+        <div class="row">
+          <div>
+            <div class="name">@michengai/dsh-agency-agents</div>
+            <div class="ver">1.4.0 → 1.4.1 · 今天 14:47 · 加豁免后成功</div>
+          </div>
+          <span class="badge ok">成功</span>
+        </div>
+        <div class="row">
+          <div>
+            <div class="name">billion-context</div>
+            <div class="ver">0.1.217 → 0.1.218 · 今天 15:04 · 因占用中止，已排队重试</div>
+          </div>
+          <span class="badge warn">待重试</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 配置 -->
+  <div class="panel" id="p-config">
+    <div class="kicker">设置页</div>
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:4px">基础设置</div>
+      <div class="muted" style="margin-bottom:12px">日常只需要关注这三项</div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">自动更新</div><div class="cfg-hint">开启后检测到新版本会自行安装，无需手动确认</div></div>
+        <div class="switch on"></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">检查间隔</div><div class="cfg-hint">两次检查之间等待的时长。10 分钟意味着平均滞后不超过 10 分钟</div></div>
+        <div><input type="number" value="10" style="width:90px"> <span class="muted">分钟</span></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">活动时段</div><div class="cfg-hint">该时段外不检查也不更新，避免夜间无谓开销</div></div>
+        <div><input type="text" value="08:00 - 23:10" style="width:158px"></div>
+      </div>
+
+      <div style="font-weight:600;margin:26px 0 4px;padding-top:20px;border-top:1px solid var(--border)">高级设置</div>
+      <div class="muted" style="margin-bottom:12px">改动会立即生效，不需要重启 DSH</div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">允许自动重启 DSH</div><div class="cfg-hint">部分插件被运行中的会话占用，只有重启才能替换。关闭后这类更新会一直等待</div></div>
+        <div class="switch on"></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">仅在无活跃会话时重启</div><div class="cfg-hint">检测到有对话正在进行时跳过，等空闲后再执行</div></div>
+        <div class="switch on"></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">重启时隐藏窗口</div><div class="cfg-hint">重启过程中尽量不显示窗口，减少前台闪动</div></div>
+        <div class="switch on"></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">播报生成时间</div><div class="cfg-hint">每天在这个时刻汇总当天更新并撰写播报</div></div>
+        <div><input type="text" value="23:10" style="width:110px"></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">播报模型</div><div class="cfg-hint">用于撰写播报的模型提供商与具体模型</div></div>
+        <div>
+          <select style="min-width:112px"><option>workbuddy</option></select>
+          <select style="min-width:146px;margin-left:6px"><option>hy4flash-free</option></select>
+        </div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">思考强度</div><div class="cfg-hint">撰写播报属于改写任务，低强度即可满足；关闭可能导致条目遗漏</div></div>
+        <div><select style="min-width:118px"><option>低（推荐）</option><option>中</option><option>高</option></select></div>
+      </div>
+      <div class="cfg-item">
+        <div><div class="cfg-label">异常时自动回退</div><div class="cfg-hint">新版本安装后无法正常加载时，自动退回上一版本</div></div>
+        <div class="switch on"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 播报 -->
+  <div class="panel" id="p-news">
+    <div class="kicker">每天首次打开 DSH 时的推送</div>
+    <div class="toast">
+      <div class="toast-title"><span class="newdot"></span>11月30日插件更新播报</div>
+      <div class="toast-meta">3 个插件已更新 · 点击查看完整内容</div>
+    </div>
+
+    <div class="kicker" style="margin-top:28px">点开后的播报正文</div>
+    <div class="news">
+      <h2>11月30日 · 插件更新播报</h2>
+      <div class="date">2026 年 11 月 30 日 · 覆盖 25 个已装插件</div>
+      <div class="summary">今日 3 个插件完成更新，均为补丁级改动，无破坏性变更。</div>
+
+      <h3>本次更新详情</h3>
+
+      <h4>billion-context 0.1.217 → 0.1.218</h4>
+      <ul>
+        <li>修复：长对话压缩时，跨批次的 UTF-8 多字节字符被截断，导致摘要末尾出现零散乱码。</li>
+        <li>修复：压缩后写回的消息引用（<code>sourceRef</code>）在部分场景下丢失，使"展开原文"跳转失效。</li>
+        <li>无接口与配置变更，现有会话记录无需迁移。</li>
+      </ul>
+      <p><b>对你的影响：</b>如果你之前看到过压缩摘要末尾出现奇怪的半个字或问号方块，这次修复后不会再出现。</p>
+
+      <h4>dsh-cost-meter 1.9.98 → 1.9.100</h4>
+      <ul>
+        <li>统计口径：流式响应在中断（用户手动停止）时，此前只计入已产生的 token，现改为按服务端实际结算值记账。</li>
+        <li>修复：跨天切换时，昨日累计额度偶尔被计入当日，导致日榜数字偏高。</li>
+        <li>新增：用量记录中标注模型提供方，便于在多家 provider 之间对比成本。</li>
+      </ul>
+      <p><b>对你的影响：</b>历史记录里的每日数字不会改写；从今天起显示的数字更接近实际结算值。</p>
+
+      <h4>dsh-mobile-plugin 0.5.145 → 0.5.146</h4>
+      <ul>
+        <li>修复：手机端通过局域网连接时，若主机切换过 Wi-Fi，连接不会自动重建，需要手动重扫码。</li>
+        <li>修复：移动端输入法在中文候选状态下按回车，会误触发送。</li>
+        <li>无新增依赖。</li>
+      </ul>
+      <p><b>对你的影响：</b>如果手机端偶尔连不上或误发送，这次更新针对的就是这两种情况。</p>
+
+      <div class="term"><b>术语：发布年龄（release age）与豁免</b><br>
+      DSH 对第三方插件有一条保护规则：新版本发布后要经过一段观察期才允许安装，避免刚上线的严重缺陷影响你。这条规则叫"发布年龄"。如果确认要提前安装，可以给指定版本开例外，写进 profile 的 <code>pnpm-workspace.yaml</code> 的 <code>minimumReleaseAgeExclude</code> 列表中——这就是豁免。本次 <b>billion-context</b> 与 <b>dsh-cost-meter</b> 都属于这种情况，由插件自动完成豁免与安装。</div>
+
+      <div class="meta-row">
+        <span>数据来源：DSH 插件市场更新接口</span>
+        <span>检测时刻：23:10</span>
+        <span>撰写模型：workbuddy / hy4flash-free（思考强度 低）</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 背景光点
+  const dots = document.getElementById('dots')
+  for (let i = 0; i < 26; i++) {
+    const d = document.createElement('div')
+    d.className = 'dot' + (i % 3 === 0 ? ' b' : '')
+    d.style.left = Math.random() * 100 + '%'
+    d.style.top = (60 + Math.random() * 40) + '%'
+    d.style.animationDelay = (Math.random() * 14) + 's'
+    d.style.animationDuration = (11 + Math.random() * 8) + 's'
+    dots.append(d)
+  }
+  // 标签切换
+  document.querySelectorAll('.tab').forEach(t => {
+    t.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'))
+      document.querySelectorAll('.panel').forEach(x => x.classList.remove('on'))
+      t.classList.add('on')
+      document.getElementById('p-' + t.dataset.p).classList.add('on')
+    })
+  })
+  // 开关
+  document.querySelectorAll('.switch').forEach(s => {
+    s.addEventListener('click', () => s.classList.toggle('on'))
+  })
+</script>
+</body>
+</html>

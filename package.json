@@ -1,0 +1,53 @@
+{
+  "name": "dsh-plugin-updater",
+  "version": "0.1.0",
+  "description": "插件更新台 —— 自动检测并更新本机 DSH 插件，并生成面向编程小白的中文更新播报。",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.17.0",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "files": [
+    "lib/index.js",
+    "lib/index.js.map",
+    "lib/client.js",
+    "lib/client.js.map",
+    "cordis.patch.yml",
+    "dsh.plugin.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "build:test": "node build-test.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node build-test.mjs && node --test tests/",
+    "check": "npm run typecheck && npm run test && npm run build",
+    "smoke": "node scripts/smoke.mjs && node scripts/smoke-strict.mjs"
+  },
+  "engines": {
+    "node": "^22.19 || >=24",
+    "dsh": ">=0.2.0-rc.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^18.3.32",
+    "esbuild": "^0.25.12",
+    "react": "^18.3.1",
+    "typescript": "^5.9.3"
+  }
+}

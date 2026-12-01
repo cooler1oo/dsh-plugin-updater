@@ -1,0 +1,32 @@
+/** 插件更新台共享类型定义。 */
+
+/** 单个插件的更新状态。 */
+export interface UpdateItem {
+  /** 包名，如 `billion-context`。 */
+  name: string
+  /** 安装来源：`npm` 或 `github`。 */
+  source: string
+  /** 当前已安装版本。 */
+  installed: string
+  /** 可安装的目标版本；无更新时为 null。 */
+  target: string | null
+  /** 是否被发布年龄策略暂缓（需要加豁免才能装）。 */
+  held: boolean
+  /** 暂缓到期时间（ISO 字符串）；不暂缓时为 null。 */
+  heldUntil: string | null
+}
+
+/** 一次检测的完整结果。 */
+export interface Snapshot {
+  /** 最近一次检测时间（ISO 字符串）。 */
+  checkedAt: string
+  /** 检测到的可更新项。 */
+  items: UpdateItem[]
+  /** 扫描的插件总数。 */
+  total: number
+  /** 检测失败时的错误信息。 */
+  error?: string
+}
+
+/** 配置项类型由 config.ts 的字段表推导，避免两处维护。 */
+export type { UpdaterConfig } from './config.ts'

@@ -3,3 +3,5 @@ lib/
 .pnpm-store/
 .DS_Store
 *.log
+*.tsbuildinfo
+.diag/

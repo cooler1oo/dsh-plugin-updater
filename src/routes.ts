@@ -1,0 +1,171 @@
+/**
+ * 插件更新台的 HTTP 路由。
+ *
+ * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Snapshot } from './types.ts'
+import type { ProviderCatalog } from './llm.ts'
+import type { UpdaterState } from './state.ts'
+import type { HistoryEntry } from './history.ts'
+import { readPending, readRestartPending } from './state-file.ts'
+
+/**
+ * 路由前缀。
+ *
+ * 必须是 `/plugins/<包名>`：DSH 的 Web 服务按这个约定给每个插件分配路径段，
+ * 用别的前缀注册的处理器不会出现在路由表里（实测返回 404）。
+ */
+const HTTP_BASE = '/plugins/dsh-plugin-updater'
+
+/**
+ * 构建标记。
+ *
+ * 每次构建都不同，用来判断"响应到底来自哪一版代码"——热重载可能复用旧
+ * fiber，只有靠它才能确认新代码有没有真的生效。
+ */
+const BUILD_STAMP = process.env.UPDATER_BUILD_STAMP ?? 'dev'
+
+/** 宿主 webServer 服务的最小子集。 */
+interface WebServer {
+  register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => unknown }): () => void
+  port: number
+}
+
+/** 宿主上下文里我们用到的部分。 */
+interface HostCtx {
+  webServer: WebServer
+}
+
+/** 路由依赖的行为。 */
+export interface RouteDeps {
+  /** 触发一次检测。 */
+  refresh: () => Promise<Snapshot>
+  /** 更新一个插件。 */
+  update: (name: string) => Promise<{ ok: boolean; message?: string; halted?: boolean }>
+  /** 依次更新全部可更新插件。 */
+  updateAll: () => Promise<{ ok: boolean; done: number; message?: string }>
+  /** 回退一个插件。 */
+  rollback: (name: string) => Promise<{ ok: boolean; message?: string }>
+  /** 读取历史。 */
+  history: () => Promise<HistoryEntry[]>
+  /** 读取某天的播报。 */
+  broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
+  /** 列出可读的播报日期。 */
+  broadcastDates: () => Promise<string[]>
+  /** 读取最近的运行日志。 */
+  logs: () => Promise<string[]>
+  /** 列出宿主当前可用的模型提供商与模型。 */
+  models: () => Promise<ProviderCatalog[]>
+  /** 更新配置；取值规则由配置 store 统一校验。 */
+  setConfig: (patch: unknown) => void
+}
+
+/** 判断请求是否来自同源回环。 */
+function isTrustedRequest(req: IncomingMessage, port: number): boolean {
+  const origin = req.headers.origin
+  if (typeof origin === 'string' && origin !== '') {
+    if (![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(origin)) return false
+  }
+  const host = req.headers.host
+  if (typeof host === 'string' && host !== '') {
+    if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(host)) return false
+  }
+  return true
+}
+
+/** 写出 JSON 响应。 */
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+/** 读取请求体为 JSON。 */
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(Buffer.from(chunk))
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+    return parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 挂载全部路由。
+ * @param rawCtx - 宿主上下文。
+ * @param state - 插件状态。
+ * @param deps - 路由依赖。
+ * @returns 卸载函数。
+ */
+export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDeps): () => void {
+  const ctx = rawCtx as HostCtx
+  const disposers: Array<() => void> = []
+
+  /** 注册一个 GET 端点。 */
+  const get = (suffix: string, action: (query: URLSearchParams) => Promise<unknown> | unknown): void => {
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${HTTP_BASE}/${suffix}`,
+      handler: (req, res) => {
+        if (req.method !== 'GET') { sendJson(res, 405, { error: 'method not allowed' }); return }
+        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
+        const query = new URL(req.url ?? '/', `http://127.0.0.1:${ctx.webServer.port}`).searchParams
+        void Promise.resolve(action(query)).then(
+          body => { sendJson(res, 200, body) },
+          (error: unknown) => { sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) }) },
+        )
+      },
+    }))
+  }
+
+  /** 注册一个 POST 端点。 */
+  const post = (suffix: string, action: (body: Record<string, unknown>) => Promise<unknown> | unknown): void => {
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${HTTP_BASE}/${suffix}`,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') { sendJson(res, 405, { error: 'method not allowed' }); return }
+        if (!isTrustedRequest(req, ctx.webServer.port)) { sendJson(res, 403, { error: 'untrusted origin' }); return }
+        try {
+          sendJson(res, 200, await action(await readBody(req)))
+        } catch (error) {
+          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    }))
+  }
+
+  get('status', () => ({
+    snapshot: state.snapshot, config: state.config, history: state.history,
+    pending: readPending(), restart: readRestartPending(), build: BUILD_STAMP,
+  }))
+  post('refresh', async () => ({ snapshot: await deps.refresh() }))
+  post('update', async body => {
+    const name = typeof body.name === 'string' ? body.name : ''
+    if (name === '') return { ok: false, message: '缺少插件名' }
+    return await deps.update(name)
+  })
+  post('update-all', async () => await deps.updateAll())
+  post('rollback', async body => {
+    const name = typeof body.name === 'string' ? body.name : ''
+    if (name === '') return { ok: false, message: '缺少插件名' }
+    return await deps.rollback(name)
+  })
+  get('history', async () => ({ entries: await deps.history() }))
+  get('broadcast', async query => {
+    const date = query.get('date') ?? undefined
+    return await deps.broadcast(date)
+  })
+  get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
+  get('logs', async () => ({ lines: await deps.logs() }))
+  get('models', async () => ({ providers: await deps.models() }))
+  post('config', async body => {
+    deps.setConfig(body)
+    return { ok: true, config: state.config }
+  })
+
+  return () => { for (const dispose of disposers) dispose() }
+}
