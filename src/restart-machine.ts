@@ -7,7 +7,7 @@
  * 阶段、迁移表与判定都在 deferred.ts；这里只负责跨进程的动作：先落盘再执行，
  * 保证进程被杀时状态不丢，以及 failed 状态启动时不再自动重演。
  */
-import { canTransition, crossedRestartBoundary, progress, register, verdict } from './deferred.ts'
+import { canTransition, crossedRestartBoundary, progress, register, restartProbe, verdict } from './deferred.ts'
 import { FAILURE_CODE } from './failure.ts'
 import type { DeferredState, DeferredStore } from './deferred.ts'
 
@@ -58,15 +58,11 @@ export async function resume(store: StateStore, actions: MachineActions): Promis
   if (state.phase === 'failed') return state
 
   const boot = await actions.currentBoot()
-  const decision = verdict(state, {
-    installed: null,
-    opState: 'unknown',
-    opFound: true,
-    boot,
-    // 只有 pending 需要知道会话是否让出，其它阶段按判定直接推进。
-    hasActiveSessions: state.phase === 'pending' ? await actions.hasActiveSessions() : false,
-    ageMs: 0,
-    staleMs: Number.POSITIVE_INFINITY,
+  // 只有 pending 需要知道会话是否让出，其它阶段按判定直接推进。
+  const activeSessions = state.phase === 'pending' ? await actions.hasActiveSessions() : false
+  // restart 不按时间放弃：跨启动的等待没有上限。
+  const decision = verdict(state, restartProbe(boot, activeSessions), {
+    now: Date.now(), staleMs: Number.POSITIVE_INFINITY,
   })
   if (decision.kind === 'wait') return state
   // restart 的成功/失败都在上面的阶段里处理过，剩下只可能是继续推进。

@@ -54,20 +54,25 @@ export interface DeferredState {
   updatedAt: string
 }
 
-/** 判定需要的现场事实；两个来源各自填自己知道的部分。 */
-export interface DeferredFacts {
+/**
+ * 判定探针：四问。问哪几个由 verdict 按来源决定，调用方不再逐字段填现场。
+ * 同步调用：需要 IO 的调用方先取值，构造时关进函数里。
+ */
+export interface DeferredProbe {
   /** 市场里该插件当前的已装版本；查不到为 null。 */
-  installed: string | null
-  /** 市场操作状态；restart 或查不到时为 'unknown'。 */
-  opState: string
-  /** 市场里还能查到这条操作吗；宿主重启后为 false。 */
-  opFound: boolean
-  /** 当前进程的 bootId。 */
-  boot: string
+  installedVersion(): string | null
+  /** 市场里这条操作的状态；操作已不存在为 null。 */
+  operationState(): string | null
+  /** 当前进程的启动标识。 */
+  bootId(): string
   /** 是否有会话正在运行（restart 在 pending 阶段等它让出）。 */
-  hasActiveSessions: boolean
-  /** 登记至今的毫秒数。 */
-  ageMs: number
+  hasActiveSessions(): boolean
+}
+
+/** 判定策略：现在几点、登记超过多久算过期。 */
+export interface DeferredPolicy {
+  /** 当前时间（毫秒时间戳）。 */
+  now: number
   /** 多久没落地就放弃。 */
   staleMs: number
 }
@@ -166,12 +171,13 @@ export function progress(state: DeferredState, to: Phase, patch: Partial<Deferre
 }
 
 /**
- * 根据现场事实判断这项待办该继续、等待还是放弃。
+ * 判断这项待办该继续、等待还是放弃；问探针哪几个问题由来源决定。
  * @param state - 当前状态。
- * @param facts - 现场事实。
+ * @param probe - 探针（市场两问或本机两问）。
+ * @param policy - 现在几点、过期上限。
  * @returns 判定结论。
  */
-export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
+export function verdict(state: DeferredState, probe: DeferredProbe, policy: DeferredPolicy): Verdict {
   if (state.phase === 'failed') {
     return {
       kind: 'failed',
@@ -183,19 +189,22 @@ export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
 
   if (state.source === 'drain') {
     // 版本对上就是装成了，不管市场那边说成功还是查不到。
-    if (facts.installed !== null && facts.installed !== '' && facts.installed === state.target) {
-      return { kind: 'succeeded', to: facts.installed }
+    const installed = probe.installedVersion()
+    if (installed !== null && installed !== '' && installed === state.target) {
+      return { kind: 'succeeded', to: installed }
     }
-    if (!facts.opFound) {
+    const opState = probe.operationState()
+    if (opState === null) {
       // 操作记录只活在市场进程里：查不到就说明那次排队已经不可能再执行。
       return { kind: 'failed', code: FAILURE_CODE.pendingLost, message: '排队登记已失效：宿主重启过，这次更新没落地' }
     }
-    if (facts.opState === 'succeeded') return { kind: 'succeeded', to: facts.installed ?? state.target }
-    if (facts.opState === 'failed' || facts.opState === 'cancelled' || facts.opState === 'rolled-back') {
-      return { kind: 'failed', code: queuedFailureCode(facts.opState), message: `排队更新最终${facts.opState}` }
+    if (opState === 'succeeded') return { kind: 'succeeded', to: installed ?? state.target }
+    if (opState === 'failed' || opState === 'cancelled' || opState === 'rolled-back') {
+      return { kind: 'failed', code: queuedFailureCode(opState), message: `排队更新最终${opState}` }
     }
+    const ageMs = policy.now - Date.parse(state.since)
     // 时间戳损坏（NaN）也按超时处理，否则会永远拦着后续更新。
-    if (!Number.isFinite(facts.ageMs) || facts.ageMs >= facts.staleMs) {
+    if (!Number.isFinite(ageMs) || ageMs >= policy.staleMs) {
       return { kind: 'failed', code: FAILURE_CODE.pendingTimeout, message: '排队更新超时仍未落地' }
     }
     return { kind: 'wait', reason: '市场还没执行完这次排队' }
@@ -203,17 +212,43 @@ export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
 
   // restart：没重启过就等，重启过就继续；停宿主这类动作由协调器执行。
   if (state.phase === 'pending') {
-    return facts.hasActiveSessions
+    return probe.hasActiveSessions()
       ? { kind: 'wait', reason: '有会话正在运行，等它结束再重启' }
       : { kind: 'continue' }
   }
   if (state.phase === 'relaunching') {
-    return crossedRestartBoundary(state, facts.boot)
+    return crossedRestartBoundary(state, probe.bootId())
       ? { kind: 'continue' }
       : { kind: 'wait', reason: 'bootId 没变，还没真正重启' }
   }
   if (state.phase === 'stopping') return { kind: 'wait', reason: '正在停宿主，等进程重启后继续' }
   return { kind: 'continue' }
+}
+
+/**
+ * 排队登记的探针：市场两问由调用方先查好。
+ * drain 不跨进程，启动标识与会话不是它会问的事。
+ */
+export function drainProbe(installed: string | null, opState: string | null): DeferredProbe {
+  return {
+    installedVersion: () => installed,
+    operationState: () => opState,
+    bootId: () => '',
+    hasActiveSessions: () => false,
+  }
+}
+
+/**
+ * 重启登记的探针：启动标识与会话由协调器先取好。
+ * restart 不是市场操作，市场两问不是它会问的事。
+ */
+export function restartProbe(boot: string, activeSessions: boolean): DeferredProbe {
+  return {
+    installedVersion: () => null,
+    operationState: () => null,
+    bootId: () => boot,
+    hasActiveSessions: () => activeSessions,
+  }
 }
 
 /** 一份待办的存储：两个待办文件各一个实例，读写与损坏处理只有一套语义。 */

@@ -16,7 +16,7 @@ import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
 import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
-import { createDeferredQueue, verdict } from './deferred.ts'
+import { createDeferredQueue, drainProbe, verdict } from './deferred.ts'
 import { collectNotes, generateWithRetry, backfillPending, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
@@ -318,15 +318,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       try {
         const op = await adapters.market.operationState(pending.operationId ?? '')
         const installed = (await adapters.market.installedVersions())?.[pending.packageName] ?? null
-        const decision = verdict(pending, {
-          opState: op?.state ?? 'unknown',
-          opFound: op !== null,
-          installed: typeof installed === 'string' ? installed : null,
-          boot: '',
-          hasActiveSessions: false,
-          ageMs: Date.now() - Date.parse(pending.since),
-          staleMs: STALE_PENDING_MS,
-        })
+        const decision = verdict(
+          pending,
+          drainProbe(typeof installed === 'string' ? installed : null, op === null ? null : op.state),
+          { now: Date.now(), staleMs: STALE_PENDING_MS },
+        )
         if (decision.kind === 'wait' || decision.kind === 'continue') return
         // 排队项是市场自己在关机时执行的：它失败后删掉了插件也不会告诉我们，只能这里补。
         if (decision.kind === 'failed') await repairRemoved(adapters, pending.packageName, pending.from ?? '', logInfo)

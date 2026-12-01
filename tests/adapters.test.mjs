@@ -29,7 +29,7 @@ function setup(overrides = {}) {
     market: {
       detect: async () => state.snapshot,
       update: async () => { calls.updates += 1; return outcome('succeeded') },
-      operationState: async () => null,
+      operationState: async () => ({ state: 'running' }),
       installedVersions: async () => ({}),
       waitReady: async () => true,
       rollback: async () => ({ ok: true }),
@@ -182,6 +182,18 @@ test('过期排队登记：清掉后继续更新', async () => {
   assert.equal(box.current, null)
   assert.equal(calls.updates, 1)
   assert.ok(log.some((line) => line.includes('过期')))
+})
+
+test('排队登记在市场查不到操作：当作已丢失，清掉后继续更新', async () => {
+  const { runUpdate, calls, box } = setup({ market: { operationState: async () => null } })
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, true)
+  assert.equal(box.current, null)
+  assert.equal(calls.updates, 1)
 })
 
 test('暂缓版本：找不到 profile 文件时记日志但不阻断', async () => {

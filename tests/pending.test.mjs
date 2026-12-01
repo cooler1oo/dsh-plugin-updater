@@ -128,17 +128,25 @@ test('排队收尾：装成了就是成功，哪怕操作记录已随宿主重�
   const pending = register({
     name: 'dsh-context', target: '1.1.0', source: 'drain', operationId: 'op-1', from: '1.0.0', since,
   })
-  const judge = (facts = {}) => verdict(pending, {
-    opState: 'running', opFound: true, installed: null,
-    boot: '', hasActiveSessions: false, ageMs: 1000, staleMs: 60000, ...facts,
+  const probe = (overrides = {}) => ({
+    installedVersion: () => null,
+    operationState: () => 'running',
+    bootId: () => '',
+    hasActiveSessions: () => false,
+    ...overrides,
   })
-  assert.deepEqual(judge({ opFound: false, installed: '1.1.0' }), { kind: 'succeeded', to: '1.1.0' })
+  const judge = (overrides = {}, policyOverrides = {}) => verdict(
+    pending,
+    probe(overrides),
+    { now: Date.parse(since) + 1000, staleMs: 60000, ...policyOverrides },
+  )
+  assert.deepEqual(judge({ installedVersion: () => '1.1.0', operationState: () => null }), { kind: 'succeeded', to: '1.1.0' })
   assert.deepEqual(judge(), { kind: 'wait', reason: '市场还没执行完这次排队' })
-  const lost = judge({ opFound: false })
+  const lost = judge({ operationState: () => null })
   assert.equal(lost.kind === 'failed' ? lost.code : '', 'PENDING_LOST')
-  const failed = judge({ opState: 'failed' })
+  const failed = judge({ operationState: () => 'failed' })
   assert.equal(failed.kind === 'failed' ? failed.code : '', 'QUEUED_FAILED')
-  const timedOut = judge({ ageMs: 999999 })
+  const timedOut = judge({}, { now: Date.parse(since) + 999999 })
   assert.equal(timedOut.kind === 'failed' ? timedOut.code : '', 'PENDING_TIMEOUT')
 })
 

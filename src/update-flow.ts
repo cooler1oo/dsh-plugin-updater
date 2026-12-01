@@ -9,7 +9,7 @@ import type { HistoryEntry, Trigger } from './history.ts'
 import type { UpdaterState } from './state.ts'
 import type { UpdateOutcome, UpdateStatus } from './updater.ts'
 import type { DeferredQueue, DeferredState, Verdict } from './deferred.ts'
-import { verdict } from './deferred.ts'
+import { drainProbe, verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
 import { outcome as classifyFailure } from './failure.ts'
@@ -153,10 +153,14 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     // 但如果这条登记已经很旧（市场进程重启过、操作早就没了），就不再拦着。
     const queued = await deferred.drain()
     if (queued !== null) {
-      const decision = verdict(queued, {
-        installed: null, opState: 'unknown', opFound: true, boot: '',
-        hasActiveSessions: false, ageMs: Date.now() - Date.parse(queued.since), staleMs: STALE_PENDING_MS,
-      })
+      // 登记里存的是市场操作 id：问市场这条操作还在不在、版本有没有装上。
+      const installed = (await market.installedVersions())?.[queued.packageName] ?? null
+      const op = await market.operationState(queued.operationId ?? '')
+      const decision = verdict(
+        queued,
+        drainProbe(typeof installed === 'string' ? installed : null, op === null ? null : op.state),
+        { now: Date.now(), staleMs: STALE_PENDING_MS },
+      )
       if (decision.kind === 'wait' || decision.kind === 'continue') {
         const message = `${queued.packageName} 仍在排队（${queued.note ?? ''}），等它完成后再更新其它插件`
         const outcome: UpdateOutcome = {
@@ -165,7 +169,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         }
         return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, halted: true, message }
       }
-      log(`排队登记已过期或时间戳损坏，丢弃：${queued.packageName}（${queued.since}）`)
+      log(`排队登记已过期或已结束（${decision.kind}），丢弃：${queued.packageName}（${queued.since}）`)
       await deferred.drop()
     }
 
