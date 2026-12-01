@@ -8,7 +8,7 @@ import type { Adapters } from './adapters.ts'
 import type { HistoryEntry, Trigger } from './history.ts'
 import type { UpdaterState } from './state.ts'
 import type { UpdateOutcome, UpdateStatus } from './updater.ts'
-import type { DeferredQueue, Verdict } from './deferred.ts'
+import type { DeferredQueue, DeferredState, Verdict } from './deferred.ts'
 import { verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
@@ -89,17 +89,18 @@ type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
  */
 export async function settleDeferred(
   history: UpdateFlowDeps['history'],
-  pending: { name: string; from: string; to: string },
+  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
   decision: SettledVerdict,
   trigger: Trigger = 'auto',
 ): Promise<HistoryEntry[]> {
   const finishedAt = new Date().toISOString()
+  const from = pending.from ?? ''
   const outcome: UpdateOutcome = decision.kind === 'succeeded'
-    ? { name: pending.name, from: pending.from, to: decision.to, result: 'succeeded', finishedAt }
+    ? { name: pending.packageName, from, to: decision.to, result: 'succeeded', finishedAt }
     : {
-        name: pending.name,
-        from: pending.from,
-        to: pending.to,
+        name: pending.packageName,
+        from,
+        to: pending.target,
         result: 'failed',
         finishedAt,
         failure: { code: decision.code, message: decision.message },
@@ -150,7 +151,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
 
     // 上一轮触发后市场还在排队：再点也是被拒，直接告诉用户等它。
     // 但如果这条登记已经很旧（市场进程重启过、操作早就没了），就不再拦着。
-    const queued = deferred.drain()
+    const queued = await deferred.drain()
     if (queued !== null) {
       const decision = verdict(queued, {
         installed: null, opState: 'unknown', opFound: true, boot: '',
@@ -165,7 +166,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, halted: true, message }
       }
       log(`排队登记已过期或时间戳损坏，丢弃：${queued.packageName}（${queued.since}）`)
-      deferred.drop()
+      await deferred.drop()
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会

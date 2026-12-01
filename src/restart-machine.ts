@@ -9,7 +9,7 @@
  */
 import { canTransition, crossedRestartBoundary, progress, register, verdict } from './deferred.ts'
 import { FAILURE_CODE } from './failure.ts'
-import type { DeferredState } from './deferred.ts'
+import type { DeferredState, DeferredStore } from './deferred.ts'
 
 export type { Phase } from './deferred.ts'
 export { canTransition, crossedRestartBoundary }
@@ -17,12 +17,8 @@ export { canTransition, crossedRestartBoundary }
 /** 落盘的状态；就是统一的延迟更新状态。 */
 export type MachineState = DeferredState
 
-/** 状态存储注入点。 */
-export interface StateStore {
-  load(): Promise<MachineState | null>
-  save(state: MachineState): Promise<void>
-  clear(): Promise<void>
-}
+/** 状态存储注入点：与排队文件共用同一套实现。 */
+export type StateStore = DeferredStore
 
 /** 外部动作注入点；测试里换成假实现即可验证流转。 */
 export interface MachineActions {

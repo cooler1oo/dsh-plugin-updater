@@ -14,9 +14,9 @@ function memoryQueue() {
   const restartCalls = []
   const queue = createDeferredQueue({
     drain: {
-      read: () => box.current,
-      write: (pending) => { box.current = pending },
-      clear: () => { box.current = null },
+      load: async () => box.current,
+      save: async (state) => { box.current = state },
+      clear: async () => { box.current = null },
     },
     restart: { register: async (name, target) => { restartCalls.push([name, target]); return null } },
   })
@@ -36,7 +36,7 @@ test('drain 排队中宿主重启后已装成：收尾成功并放行后续更�
     name: 'dsh-pet', target: '1.1.0', source: 'drain',
     operationId: 'op-1', from: '1.0.0', note: '2 个会话', since: '2026-12-01T03:00:00.000Z',
   })
-  const queued = queue.drain()
+  const queued = await queue.drain()
   assert.equal(queued.packageName, 'dsh-pet')
   assert.equal(queued.phase, 'pending')
 
@@ -45,13 +45,13 @@ test('drain 排队中宿主重启后已装成：收尾成功并放行后续更�
   assert.equal(settled.kind, 'succeeded')
   assert.equal(settled.to, '1.1.0')
 
-  queue.drop()
-  assert.equal(queue.drain(), null)
+  await queue.drop()
+  assert.equal(await queue.drain(), null)
   await queue.register({
     name: 'dsh-other', target: '2.0.0', source: 'drain',
     operationId: 'op-2', from: '1.9.0', note: '', since: '2026-12-01T04:00:00.000Z',
   })
-  assert.equal(queue.drain().packageName, 'dsh-other')
+  assert.equal((await queue.drain()).packageName, 'dsh-other')
 })
 
 test('drain 排队中宿主重启后没装成：放弃登记，不卡住后续更新', async () => {
@@ -60,11 +60,11 @@ test('drain 排队中宿主重启后没装成：放弃登记，不卡住后续�
     name: 'dsh-pet', target: '1.1.0', source: 'drain',
     operationId: 'op-1', from: '1.0.0', note: '', since: '2026-12-01T03:00:00.000Z',
   })
-  const lost = verdict(queue.drain(), facts({ opFound: false }))
+  const lost = verdict(await queue.drain(), facts({ opFound: false }))
   assert.equal(lost.kind, 'failed')
   assert.equal(lost.code, 'PENDING_LOST')
-  queue.drop()
-  assert.equal(queue.drain(), null)
+  await queue.drop()
+  assert.equal(await queue.drain(), null)
 })
 
 test('register 按来源分派：restart 进重启队列，不写 drain 登记', async () => {

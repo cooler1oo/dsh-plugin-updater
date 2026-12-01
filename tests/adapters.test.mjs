@@ -59,9 +59,9 @@ function setup(overrides = {}) {
   Object.assign(adapters.history, overrides.history ?? {})
   const deferred = createDeferredQueue({
     drain: {
-      read: () => box.current,
-      write: (pending) => { box.current = pending },
-      clear: () => { box.current = null },
+      load: async () => box.current,
+      save: async (state) => { box.current = state },
+      clear: async () => { box.current = null },
     },
     restart: {
       register: overrides.restartRegister
@@ -106,7 +106,7 @@ test('市场排队：记录操作 id 并停住本轮，不写历史', async () =
   })
   const result = await runUpdate('dsh-pet', 'auto')
   assert.equal(result.halted, true)
-  assert.equal(box.current.name, 'dsh-pet')
+  assert.equal(box.current.packageName, 'dsh-pet')
   assert.equal(box.current.operationId, 'op1')
   assert.equal(Number.isFinite(Date.parse(box.current.since)), true)
   assert.equal(historyEntries.length, 0)
@@ -160,7 +160,10 @@ test('市场忙：不排重启，halted 让整轮停下', async () => {
 
 test('新鲜排队登记：直接拦下，不再打市场', async () => {
   const { runUpdate, calls, box } = setup()
-  box.current = { name: 'other', operationId: 'op9', from: '1', to: '2', note: '排队中', since: new Date().toISOString() }
+  box.current = {
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', since: new Date().toISOString(), attempts: 0, updatedAt: new Date().toISOString(),
+  }
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, false)
   assert.equal(result.halted, true)
@@ -170,7 +173,8 @@ test('新鲜排队登记：直接拦下，不再打市场', async () => {
 test('过期排队登记：清掉后继续更新', async () => {
   const { runUpdate, calls, box, log } = setup()
   box.current = {
-    name: 'other', operationId: 'op9', from: '1', to: '2', note: '排队中',
+    phase: 'pending', packageName: 'other', target: '2', source: 'drain',
+    operationId: 'op9', from: '1', note: '排队中', attempts: 0, updatedAt: new Date().toISOString(),
     since: new Date(Date.now() - STALE_PENDING_MS - 1000).toISOString(),
   }
   const result = await runUpdate('dsh-pet')

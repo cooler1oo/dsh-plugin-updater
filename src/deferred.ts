@@ -41,6 +41,10 @@ export interface DeferredState {
   since: string
   /** drain：排队说明，给界面和日志看。 */
   note?: string
+  /** drain：市场那次操作的 id，收尾时用它查操作状态。 */
+  operationId?: string
+  /** drain：排队前的已装版本，失败补装时用。 */
+  from?: string
   /** 进入 relaunching 前的 bootId，用于判断是否真的重启过。 */
   bootBefore?: string
   /** 失败时的原因。 */
@@ -142,6 +146,8 @@ export function register(entry: DeferredRegistration): DeferredState {
     attempts: 0,
     updatedAt: at,
     ...(entry.note === undefined || entry.note === '' ? {} : { note: entry.note }),
+    ...(entry.operationId === undefined || entry.operationId === '' ? {} : { operationId: entry.operationId }),
+    ...(entry.from === undefined || entry.from === '' ? {} : { from: entry.from }),
   }
 }
 
@@ -210,23 +216,16 @@ export function verdict(state: DeferredState, facts: DeferredFacts): Verdict {
   return { kind: 'continue' }
 }
 
-/** drain 落盘的登记内容（与 state-file 的 PendingUpdate 结构一致）。 */
-export interface DrainRecord {
-  name: string
-  operationId: string
-  from: string
-  to: string
-  note: string
-  since: string
+/** 一份待办的存储：两个待办文件各一个实例，读写与损坏处理只有一套语义。 */
+export interface DeferredStore {
+  load(): Promise<DeferredState | null>
+  save(state: DeferredState): Promise<void>
+  clear(): Promise<void>
 }
 
-/** 队列背后的两个适配存储，由入口组装，测试换内存实现。 */
+/** 队列背后的两个待办存储，由入口组装，测试换内存实现。 */
 export interface DeferredBackend {
-  drain: {
-    read(): DrainRecord | null
-    write(record: DrainRecord): void
-    clear(): void
-  }
+  drain: DeferredStore
   restart: {
     register(name: string, target: string): Promise<DeferredState>
   }
@@ -236,41 +235,30 @@ export interface DeferredBackend {
 export interface DeferredQueue {
   /** 登记一项待办；restart 可能因已有待办而返回现有状态。 */
   register(entry: DeferredRegistration): Promise<DeferredState | null>
-  /** 当前仍有效的 drain 登记；没有时 null。 */
-  drain(): DeferredState | null
-  /** 丢弃 drain 登记。 */
-  drop(): void
+  /** 当前仍有效的排队登记；没有时 null。 */
+  drain(): Promise<DeferredState | null>
+  /** 丢弃排队登记。 */
+  drop(): Promise<void>
 }
 
 /**
- * 把两个来源的存储包装成同一个队列接口。
+ * 把两个待办文件包装成同一个队列接口。
  * @param backend - drain 与 restart 的存储实现。
  * @returns 统一队列。
  */
 export function createDeferredQueue(backend: DeferredBackend): DeferredQueue {
-  const fromDrain = (record: DrainRecord): DeferredState => register({
-    name: record.name, target: record.to, source: 'drain', since: record.since, note: record.note,
-  })
   return {
     async register(entry) {
       if (entry.source === 'restart') return backend.restart.register(entry.name, entry.target)
-      const record: DrainRecord = {
-        name: entry.name,
-        operationId: entry.operationId ?? '',
-        from: entry.from ?? '',
-        to: entry.target,
-        note: entry.note ?? '',
-        since: entry.since ?? new Date().toISOString(),
-      }
-      backend.drain.write(record)
-      return fromDrain(record)
+      const state = register(entry)
+      await backend.drain.save(state)
+      return state
     },
-    drain() {
-      const record = backend.drain.read()
-      return record === null ? null : fromDrain(record)
+    async drain() {
+      return await backend.drain.load()
     },
-    drop() {
-      backend.drain.clear()
+    async drop() {
+      await backend.drain.clear()
     },
   }
 }
