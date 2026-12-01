@@ -53,9 +53,18 @@ async function startUpdate(name: string): Promise<{ ok: boolean; message?: strin
     body: JSON.stringify({ packageName: name, busyPolicy: 'drain' }),
     signal: AbortSignal.timeout(30000),
   })
-  if (!res.ok) {
-    const body = await res.json().catch(() => null) as { error?: string } | null
-    return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
+  const body = await res.json().catch(() => null) as {
+    error?: string
+    operation?: { state?: string; failure?: { message?: string } }
+    failure?: { message?: string }
+  } | null
+  if (!res.ok) return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
+  // 200 不等于装好：市场可能只是排进队列或直接拒绝，续跑链路不能当成成功。
+  const failure = body?.operation?.failure ?? body?.failure
+  if (failure?.message !== undefined) return { ok: false, message: failure.message }
+  const state = body?.operation?.state ?? ''
+  if (state === 'deferred' || state === 'failed' || state === 'rejected') {
+    return { ok: false, message: `市场未执行（${state}）` }
   }
   return { ok: true }
 }

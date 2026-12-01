@@ -225,6 +225,11 @@ async function continueFrom(
  * @param target - 目标版本。
  */
 export async function schedule(store: StateStore, name: string, target: string): Promise<MachineState> {
+  // 一次只挂一个跨重启待办：第二个被占用的插件不能把第一个冲掉。
+  const existing = await store.load()
+  if (existing !== null && existing.packageName !== name && existing.phase !== 'failed' && existing.phase !== 'converged') {
+    return existing
+  }
   const state: MachineState = {
     phase: 'pending', packageName: name, target, attempts: 0, updatedAt: new Date().toISOString(),
   }

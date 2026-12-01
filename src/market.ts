@@ -181,3 +181,56 @@ export function createUpdateApi(): UpdateApi {
     },
   }
 }
+
+/**
+ * 等宿主 Web 服务真正开始监听。
+ *
+ * 插件装配早于 HTTP 服务 listen，启动瞬间的 fetch 必然失败；没有这一步，
+ * 开机后的第一次检测、排队收尾、重启续跑全部白跑一轮。
+ * @param timeoutMs - 最长等待时间。
+ * @returns 是否在超时前就绪。
+ */
+export async function waitForMarketReady(timeoutMs = 60000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetchWithTimeout(`${baseUrl()}/dsh-market/api/v1/capabilities`, {}, 3000)
+      if (res.ok) return true
+    } catch {
+      // 还没开始监听，等下一轮。
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  }
+  return false
+}
+
+/** 查询一个市场操作的状态；操作不存在（宿主重启过）时返回 null。 */
+export async function fetchOperationState(operationId: string): Promise<{ state: string; installedVersion?: string } | null> {
+  try {
+    const url = `${baseUrl()}/dsh-market/api/v1/operations?operationId=${encodeURIComponent(operationId)}`
+    const res = await fetchWithTimeout(url, {}, 10000)
+    if (!res.ok) return null
+    const body = await res.json() as { operation?: { state?: unknown; installedVersion?: unknown } }
+    const op = body.operation ?? {}
+    return {
+      state: typeof op.state === 'string' ? op.state : 'unknown',
+      ...(typeof op.installedVersion === 'string' ? { installedVersion: op.installedVersion } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 读取市场记录的已装版本表；拿不到时返回 null。 */
+export async function fetchInstalledVersions(): Promise<Record<string, string> | null> {
+  try {
+    const res = await fetchWithTimeout(`${baseUrl()}/dsh-market/installed`, {}, 10000)
+    if (!res.ok) return null
+    const body = await res.json() as { installed?: unknown }
+    const installed = body.installed
+    if (installed === null || typeof installed !== 'object' || Array.isArray(installed)) return null
+    return installed as Record<string, string>
+  } catch {
+    return null
+  }
+}

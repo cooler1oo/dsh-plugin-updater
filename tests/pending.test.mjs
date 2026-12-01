@@ -58,3 +58,16 @@ test('重启待办只在 pending 阶段可见', () => {
 test('清理临时目录', () => {
   rmSync(dir, { recursive: true, force: true })
 })
+
+test('排队收尾：装成了就是成功，哪怕操作记录已随宿主重启消失', async () => {
+  const { judgePending } = await import('../lib/test/pending.js')
+  const base = { opState: 'running', opFound: true, installed: null, target: '1.1.0', ageMs: 1000, staleMs: 60000 }
+  assert.deepEqual(judgePending({ ...base, opFound: false, installed: '1.1.0' }), { kind: 'succeeded', to: '1.1.0' })
+  assert.deepEqual(judgePending(base), { kind: 'wait' })
+  const lost = judgePending({ ...base, opFound: false })
+  assert.equal(lost.kind === 'failed' ? lost.code : '', 'PENDING_LOST')
+  const failed = judgePending({ ...base, opState: 'failed' })
+  assert.equal(failed.kind === 'failed' ? failed.code : '', 'QUEUED_FAILED')
+  const timedOut = judgePending({ ...base, ageMs: 999999 })
+  assert.equal(timedOut.kind === 'failed' ? timedOut.code : '', 'PENDING_TIMEOUT')
+})

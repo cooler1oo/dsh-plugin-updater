@@ -187,6 +187,7 @@ export function createCustomLlmClient(options: { baseUrl: string; apiKey: string
         method: 'POST',
         headers,
         body: JSON.stringify({ model: options.model, stream: false, messages: [{ role: 'user', content: prompt }] }),
+        signal: AbortSignal.timeout(60000),
       })
       if (!response.ok) throw new Error(`自定义模型接口返回 HTTP ${response.status}`)
       const data = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }

@@ -24,7 +24,8 @@ import { profileDir } from './profile-file.ts'
  */
 function run(command: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
   return new Promise(resolve => {
-    const child = spawn(command, args, { cwd, shell: process.platform === 'win32', windowsHide: true })
+    // 参数里有市场下发的包名与版本：不走 shell，避免被拼成另一条命令。
+    const child = spawn(command, args, { cwd, shell: false, windowsHide: true })
     let output = ''
     const timer = setTimeout(() => { child.kill() }, timeoutMs)
     const finish = (code: number): void => {
@@ -54,10 +55,18 @@ function installedVersion(dir: string, name: string): string | null {
  * @param target - 目标版本。
  * @returns 是否装成，以及给人看的说明。
  */
+/** 允许的包名与版本字符：正常 npm 包不会用到其它符号。 */
+const SAFE_NAME = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i
+const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
+
 export async function directUpdate(name: string, target: string): Promise<{ ok: boolean; detail: string }> {
   const dir = profileDir()
   if (dir === null) return { ok: false, detail: '找不到 profile 目录' }
-  const result = await run('pnpm', ['add', `${name}@${target}`, '--reporter=append-only'], dir, 180_000)
+  if (!SAFE_NAME.test(name) || !SAFE_VERSION.test(target)) {
+    return { ok: false, detail: `包名或版本不合法：${name}@${target}` }
+  }
+  const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  const result = await run(pnpm, ['add', `${name}@${target}`, '--reporter=append-only'], dir, 180_000)
   if (result.code !== 0) return { ok: false, detail: `pnpm 退出码 ${result.code}：${result.output.slice(-400)}` }
   const installed = installedVersion(dir, name)
   if (installed !== target) return { ok: false, detail: `装完是 ${installed ?? '未知版本'}，不是 ${target}` }

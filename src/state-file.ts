@@ -3,7 +3,7 @@
  *
  * 数据放在插件数据目录，不放进 Git 仓库：这些是运行期产物，不是源码。
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type { MachineState, StateStore } from './restart-machine.ts'
@@ -38,7 +38,10 @@ export function createStateStore(filename = 'restart-state.json'): StateStore {
       }
     },
     async save(state: MachineState): Promise<void> {
-      writeFileSync(path(), JSON.stringify(state, null, 2) + '\n', 'utf8')
+      // 这份状态会在进程被杀时被读：先写临时文件再改名，避免读到半截 JSON。
+      const tmp = path() + '.tmp'
+      writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8')
+      renameSync(tmp, path())
     },
     async clear(): Promise<void> {
       try { rmSync(path()) } catch { /* 不存在就当作已清空 */ }

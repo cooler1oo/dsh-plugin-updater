@@ -6,7 +6,7 @@
  *
  * 日志写插件数据目录下的 logs/host.log，按大小截断，不会无限增长。
  */
-import { appendFileSync, mkdirSync, existsSync, statSync, renameSync, readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, existsSync, statSync, renameSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from './state-file.ts'
 
@@ -29,6 +29,8 @@ function logPath(): string {
 function rotateIfNeeded(): void {
   try {
     if (statSync(logPath()).size < MAX_BYTES) return
+    // Windows 下 rename 到已存在的目标会失败，旧文件不删就再也不会滚动。
+    rmSync(join(logDir(), 'host.log.1'), { force: true })
     renameSync(logPath(), join(logDir(), 'host.log.1'))
   } catch {
     // 文件不存在时无需滚动。
