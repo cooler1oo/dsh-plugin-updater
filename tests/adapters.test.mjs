@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { UpdaterState } from '../lib/test/state.js'
 import { DEFAULT_CONFIG } from '../lib/test/config.js'
 import { createRunUpdate, STALE_PENDING_MS } from '../lib/test/update-flow.js'
+import { createDeferredQueue } from '../lib/test/deferred.js'
 
 const ITEM = { name: 'dsh-pet', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
 
@@ -53,15 +54,18 @@ function setup(overrides = {}) {
   Object.assign(adapters.pnpm, overrides.pnpm ?? {})
   Object.assign(adapters.profile, overrides.profile ?? {})
   Object.assign(adapters.history, overrides.history ?? {})
-  const runUpdate = createRunUpdate({
-    state,
-    ...adapters,
-    pending: {
+  const deferred = createDeferredQueue({
+    drain: {
       read: () => box.current,
       write: (pending) => { box.current = pending },
       clear: () => { box.current = null },
     },
-    restart: { schedule: async (name, target) => { calls.scheduled.push([name, target]) } },
+    restart: { register: async (name, target) => { calls.scheduled.push([name, target]); return null } },
+  })
+  const runUpdate = createRunUpdate({
+    state,
+    ...adapters,
+    deferred,
     log: (message) => log.push(message),
   })
   return { state, runUpdate, calls, log, historyEntries, box }

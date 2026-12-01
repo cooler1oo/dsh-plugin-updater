@@ -1,47 +1,20 @@
 /**
- * 重启协调器状态机。
+ * 重启协调器适配层。
  *
- * "插件被占用"（bundle-in-use）时，宿主拒绝替换文件，只有重启 DSH 才能
+ * 「插件被占用」（bundle-in-use）时，宿主拒绝替换文件，只有重启 DSH 才能
  * 继续。整条链路要跨进程边界：本进程会死一次，新进程从磁盘状态接着跑。
  *
- * 状态流转：
- *   idle → pending（决定重启更新）
- *        → stopping（正在结束 DSH）
- *        → relaunching（正在拉起新进程，跨进程边界）
- *        → updating（新进程里继续执行更新）
- *        → reenabling（重新启用插件）
- *        → converged（完成）
- *   任一步失败 → failed（保留状态，可重试）
- *
- * 每一步都先落盘再执行动作，保证进程被杀时状态不丢。
+ * 阶段、迁移表与判定都在 deferred.ts；这里只负责跨进程的动作：先落盘再执行，
+ * 保证进程被杀时状态不丢，以及 failed 状态启动时不再自动重演。
  */
+import { canTransition, crossedRestartBoundary, progress, register, verdict } from './deferred.ts'
+import type { DeferredState } from './deferred.ts'
 
-/** 状态机的阶段。 */
-export type Phase =
-  | 'idle'
-  | 'pending'
-  | 'stopping'
-  | 'relaunching'
-  | 'updating'
-  | 'reenabling'
-  | 'converged'
-  | 'failed'
+export type { Phase } from './deferred.ts'
+export { canTransition, crossedRestartBoundary }
 
-/** 落盘的状态。 */
-export interface MachineState {
-  phase: Phase
-  /** 目标插件名。 */
-  packageName: string
-  /** 目标版本。 */
-  target: string
-  /** 进入 relaunching 前的 bootId，用于判断是否真的重启过。 */
-  bootBefore?: string
-  /** 失败时的原因。 */
-  failure?: { code: string; message: string }
-  /** 已重试次数。 */
-  attempts: number
-  updatedAt: string
-}
+/** 落盘的状态；就是统一的延迟更新状态。 */
+export type MachineState = DeferredState
 
 /** 状态存储注入点。 */
 export interface StateStore {
@@ -66,50 +39,9 @@ export interface MachineActions {
   enablePlugin(name: string): Promise<{ ok: boolean; message?: string }>
 }
 
-/** 状态迁移表：当前阶段 → 允许的下一阶段。 */
-const TRANSITIONS: Record<Phase, readonly Phase[]> = {
-  idle: ['pending'],
-  pending: ['stopping', 'failed', 'idle'],
-  stopping: ['relaunching', 'failed'],
-  relaunching: ['updating', 'failed'],
-  updating: ['reenabling', 'failed'],
-  reenabling: ['converged', 'failed'],
-  converged: ['idle'],
-  failed: ['pending', 'idle'],
-}
-
-/**
- * 判断迁移是否合法。
- * @param from - 当前阶段。
- * @param to - 目标阶段。
- * @returns 是否允许。
- */
-export function canTransition(from: Phase, to: Phase): boolean {
-  return TRANSITIONS[from].includes(to)
-}
-
-/**
- * 写入新状态；非法迁移直接拒绝，避免状态机乱跳。
- * @param store - 状态存储。
- * @param current - 当前状态。
- * @param next - 目标状态。
- */
-async function persist(store: StateStore, current: MachineState | null, next: MachineState): Promise<void> {
-  if (current !== null && !canTransition(current.phase, next.phase)) {
-    throw new Error(`非法状态迁移：${current.phase} → ${next.phase}`)
-  }
-  await store.save(next)
-}
-
-/**
- * 判断是否已经跨过了重启边界。
- * 进程重启后 bootId 会变；没变说明还在旧进程里，不能继续往下走。
- * @param state - 落盘状态。
- * @param boot - 当前 bootId。
- * @returns 是否已重启。
- */
-export function crossedRestartBoundary(state: MachineState, boot: string): boolean {
-  return state.bootBefore !== undefined && state.bootBefore !== boot
+/** 把异常转成给人看的一句话。 */
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -125,43 +57,54 @@ export async function resume(store: StateStore, actions: MachineActions): Promis
     await store.clear()
     return null
   }
+  // 失败的待办启动时直接返回、不再动作；否则每次启动都会重演同一场失败。
+  if (state.phase === 'failed') return state
+
   const boot = await actions.currentBoot()
-  const now = (): string => new Date().toISOString()
+  const decision = verdict(state, {
+    installed: null,
+    opState: 'unknown',
+    opFound: true,
+    boot,
+    // 只有 pending 需要知道会话是否让出，其它阶段按判定直接推进。
+    hasActiveSessions: state.phase === 'pending' ? await actions.hasActiveSessions() : false,
+    ageMs: 0,
+    staleMs: Number.POSITIVE_INFINITY,
+  })
+  if (decision.kind === 'wait') return state
+  // restart 的成功/失败都在上面的阶段里处理过，剩下只可能是继续推进。
+  if (decision.kind !== 'continue') return state
 
   if (state.phase === 'pending') {
-    if (await actions.hasActiveSessions()) return state
-    const next: MachineState = { ...state, phase: 'stopping', bootBefore: boot, updatedAt: now() }
-    await persist(store, state, next)
+    const stopping = progress(state, 'stopping', { bootBefore: boot })
+    await store.save(stopping)
     try {
       await actions.stopHost()
     } catch (error) {
-      const failed: MachineState = {
-        ...next, phase: 'failed', updatedAt: now(),
-        failure: { code: 'STOP_FAILED', message: error instanceof Error ? error.message : String(error) },
-      }
-      await persist(store, next, failed)
+      const failed = progress(stopping, 'failed', {
+        failure: { code: 'STOP_FAILED', message: errorMessage(error) },
+      })
+      await store.save(failed)
       return failed
     }
-    const relaunching: MachineState = { ...next, phase: 'relaunching', updatedAt: now() }
-    await persist(store, next, relaunching)
+    const relaunching = progress(stopping, 'relaunching')
+    await store.save(relaunching)
     try {
       await actions.relaunchHost()
     } catch (error) {
-      const failed: MachineState = {
-        ...relaunching, phase: 'failed', updatedAt: now(),
-        failure: { code: 'RELAUNCH_FAILED', message: error instanceof Error ? error.message : String(error) },
-      }
-      await persist(store, relaunching, failed)
+      const failed = progress(relaunching, 'failed', {
+        failure: { code: 'RELAUNCH_FAILED', message: errorMessage(error) },
+      })
+      await store.save(failed)
       return failed
     }
     return relaunching
   }
 
   if (state.phase === 'relaunching') {
-    if (!crossedRestartBoundary(state, boot)) return state
-    const next: MachineState = { ...state, phase: 'updating', updatedAt: now() }
-    await persist(store, state, next)
-    return continueFrom(state.packageName, next, store, actions)
+    const updating = progress(state, 'updating')
+    await store.save(updating)
+    return continueFrom(state.packageName, updating, store, actions)
   }
 
   if (state.phase === 'updating') {
@@ -169,51 +112,45 @@ export async function resume(store: StateStore, actions: MachineActions): Promis
   }
 
   if (state.phase === 'reenabling') {
-    const enabled = await actions.enablePlugin(state.packageName)
-    if (!enabled.ok) {
-      const failed: MachineState = {
-        ...state, phase: 'failed', attempts: state.attempts + 1, updatedAt: now(),
-        failure: { code: 'ENABLE_FAILED', message: enabled.message ?? '重新启用失败' },
-      }
-      await persist(store, state, failed)
-      return failed
-    }
-    const converged: MachineState = { ...state, phase: 'converged', updatedAt: now() }
-    await persist(store, state, converged)
-    await store.clear()
-    return converged
+    return enableAndConverge(state, store, actions)
   }
 
   return state
 }
 
-/** 执行更新并在成功后进入重新启用阶段。 */
+/** 执行更新；成功后进入重新启用阶段。 */
 async function continueFrom(
   name: string, state: MachineState, store: StateStore, actions: MachineActions,
 ): Promise<MachineState> {
-  const now = (): string => new Date().toISOString()
   const result = await actions.runUpdate(name, state.target)
   if (!result.ok) {
-    const failed: MachineState = {
-      ...state, phase: 'failed', attempts: state.attempts + 1, updatedAt: now(),
+    const failed = progress(state, 'failed', {
+      attempts: state.attempts + 1,
       failure: { code: 'UPDATE_FAILED', message: result.message ?? '更新失败' },
-    }
-    await persist(store, state, failed)
+    })
+    await store.save(failed)
     return failed
   }
-  const reenabling: MachineState = { ...state, phase: 'reenabling', updatedAt: now() }
-  await persist(store, state, reenabling)
-  const enabled = await actions.enablePlugin(name)
+  const reenabling = progress(state, 'reenabling')
+  await store.save(reenabling)
+  return enableAndConverge(reenabling, store, actions)
+}
+
+/** 重新启用插件；成功即收尾并清空落盘状态。 */
+async function enableAndConverge(
+  state: MachineState, store: StateStore, actions: MachineActions,
+): Promise<MachineState> {
+  const enabled = await actions.enablePlugin(state.packageName)
   if (!enabled.ok) {
-    const failed: MachineState = {
-      ...reenabling, phase: 'failed', attempts: reenabling.attempts + 1, updatedAt: now(),
+    const failed = progress(state, 'failed', {
+      attempts: state.attempts + 1,
       failure: { code: 'ENABLE_FAILED', message: enabled.message ?? '重新启用失败' },
-    }
-    await persist(store, reenabling, failed)
+    })
+    await store.save(failed)
     return failed
   }
-  const converged: MachineState = { ...reenabling, phase: 'converged', updatedAt: now() }
-  await persist(store, reenabling, converged)
+  const converged = progress(state, 'converged')
+  await store.save(converged)
   await store.clear()
   return converged
 }
@@ -230,9 +167,7 @@ export async function schedule(store: StateStore, name: string, target: string):
   if (existing !== null && existing.packageName !== name && existing.phase !== 'failed' && existing.phase !== 'converged') {
     return existing
   }
-  const state: MachineState = {
-    phase: 'pending', packageName: name, target, attempts: 0, updatedAt: new Date().toISOString(),
-  }
+  const state = register({ name, target, source: 'restart' })
   await store.save(state)
   return state
 }

@@ -13,7 +13,8 @@ import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
 import { needsRestart, isRetryable } from './updater.ts'
 import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
-import { judgePending } from './pending.ts'
+import { drainState } from './pending.ts'
+import { createDeferredQueue, verdict } from './deferred.ts'
 import { readConfigFile, writeConfigFile } from './config-file.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
@@ -47,14 +48,15 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const adapters = createAdapters()
   const changelog = createChangelogClient(baseUrl)
   const restartStore = createStateStore()
+  // drain 与 restart 是同一个延迟更新接口的两个适配：登记按来源分派到各自存储。
+  const deferred = createDeferredQueue({
+    drain: { read: readPending, write: writePending, clear: clearPendingUpdate },
+    restart: { register: (name, target) => schedule(restartStore, name, target) },
+  })
 
   // 更新编排：走市场还是 pnpm、何时快照/恢复 bundles、何时排队重启、写什么历史
   // 都收在 update-flow 里；这里只把生产环境的适配器与磁盘队列接进去。
-  const runUpdate = createRunUpdate({
-    state, ...adapters,
-    pending: { read: readPending, write: writePending, clear: clearPendingUpdate },
-    restart: { schedule: (name, target) => schedule(restartStore, name, target) },
-  })
+  const runUpdate = createRunUpdate({ state, ...adapters, deferred })
 
   /**
    * 依次更新全部可更新插件。
@@ -219,28 +221,29 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       try {
         const op = await adapters.market.operationState(pending.operationId)
         const installed = (await adapters.market.installedVersions())?.[pending.name] ?? null
-        const verdict = judgePending({
+        const decision = verdict(drainState(pending), {
           opState: op?.state ?? 'unknown',
           opFound: op !== null,
           installed: typeof installed === 'string' ? installed : null,
-          target: pending.to,
+          boot: '',
+          hasActiveSessions: false,
           ageMs: Date.now() - Date.parse(pending.since),
           staleMs: STALE_PENDING_MS,
         })
-        if (verdict.kind === 'wait') return
-        const entries = await adapters.history.append(verdict.kind === 'succeeded'
+        if (decision.kind === 'wait' || decision.kind === 'continue') return
+        const entries = await adapters.history.append(decision.kind === 'succeeded'
           ? {
-              name: pending.name, from: pending.from, to: verdict.to, result: 'succeeded' as const,
+              name: pending.name, from: pending.from, to: decision.to, result: 'succeeded' as const,
               finishedAt: new Date().toISOString(), trigger: 'auto' as const,
             }
           : {
               name: pending.name, from: pending.from, to: pending.to, result: 'failed' as const,
-              failure: { code: verdict.code, message: verdict.message },
+              failure: { code: decision.code, message: decision.message },
               finishedAt: new Date().toISOString(), trigger: 'auto' as const,
             })
         state.setHistory(entries)
         clearPendingUpdate()
-        logInfo(`排队更新收尾 ${pending.name}：${verdict.kind}`)
+        logInfo(`排队更新收尾 ${pending.name}：${decision.kind}`)
       } catch (error) {
         logError('settlePending', error)
       }

@@ -8,7 +8,8 @@ import type { Adapters } from './adapters.ts'
 import type { Trigger } from './history.ts'
 import type { UpdaterState } from './state.ts'
 import type { UpdateOutcome } from './updater.ts'
-import type { PendingUpdate } from './state-file.ts'
+import type { DeferredQueue } from './deferred.ts'
+import { verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { isRetryable, needsRestart } from './updater.ts'
 import { logInfo } from './log.ts'
@@ -21,23 +22,11 @@ import { logInfo } from './log.ts'
  */
 export const STALE_PENDING_MS = 6 * 60 * 60 * 1000
 
-/** 排队登记的存取（生产用磁盘，测试用内存）。 */
-export interface PendingStore {
-  read(): PendingUpdate | null
-  write(pending: PendingUpdate): void
-  clear(): void
-}
-
-/** 跨重启更新队列。 */
-export interface RestartQueue {
-  schedule(name: string, target: string): Promise<unknown>
-}
-
 /** 编排所需的全部外部依赖。 */
 export interface UpdateFlowDeps extends Adapters {
   state: UpdaterState
-  pending: PendingStore
-  restart: RestartQueue
+  /** 延迟更新队列：drain 与 restart 登记走同一个接口。 */
+  deferred: DeferredQueue
   /** 日志出口；测试里换成 no-op。 */
   log?: (message: string) => void
 }
@@ -61,7 +50,7 @@ export type RunUpdate = (name: string, trigger?: Trigger) => Promise<RunUpdateRe
  * @returns 编排函数。
  */
 export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
-  const { state, market, pnpm, profile, history, pending, restart } = deps
+  const { state, market, pnpm, profile, history, deferred } = deps
   const log = deps.log ?? logInfo
 
   return async (name, trigger = 'manual') => {
@@ -70,14 +59,17 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
 
     // 上一轮触发后市场还在排队：再点也是被拒，直接告诉用户等它。
     // 但如果这条登记已经很旧（市场进程重启过、操作早就没了），就不再拦着。
-    const queued = pending.read()
+    const queued = deferred.drain()
     if (queued !== null) {
-      const ageMs = Date.now() - Date.parse(queued.since)
-      if (Number.isFinite(ageMs) && ageMs < STALE_PENDING_MS) {
-        return { ok: false, message: `${queued.name} 仍在排队（${queued.note}），等它完成后再更新其它插件`, halted: true }
+      const decision = verdict(queued, {
+        installed: null, opState: 'unknown', opFound: true, boot: '',
+        hasActiveSessions: false, ageMs: Date.now() - Date.parse(queued.since), staleMs: STALE_PENDING_MS,
+      })
+      if (decision.kind === 'wait' || decision.kind === 'continue') {
+        return { ok: false, message: `${queued.packageName} 仍在排队（${queued.note ?? ''}），等它完成后再更新其它插件`, halted: true }
       }
-      log(`排队登记已过期或时间戳损坏，丢弃：${queued.name}（${queued.since}）`)
-      pending.clear()
+      log(`排队登记已过期或时间戳损坏，丢弃：${queued.packageName}（${queued.since}）`)
+      deferred.drop()
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
@@ -101,10 +93,9 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     // 记下操作 id，等下一个插件启动时再去看它到底有没有装成。
     if (outcome.result === 'deferred') {
       if (outcome.operationId !== undefined) {
-        pending.write({
-          name, operationId: outcome.operationId,
-          from: outcome.from, to: outcome.to,
-          note: outcome.note ?? '', since: new Date().toISOString(),
+        await deferred.register({
+          name, target: outcome.to, source: 'drain',
+          operationId: outcome.operationId, from: outcome.from, note: outcome.note ?? '',
         })
       }
       log(`排队 ${name}：${outcome.note ?? ''}`)
@@ -147,7 +138,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       return final.note === undefined ? { ok: true } : { ok: true, message: final.note }
     }
     if (pendingRestart) {
-      await restart.schedule(name, item.target ?? '')
+      await deferred.register({ name, target: item.target ?? '', source: 'restart' })
       // halted：市场同一时刻只允许一个更新，后面的插件这轮不该再点。
       return { ok: false, message: '插件被占用，已排入重启后更新队列', halted: true }
     }

@@ -115,3 +115,21 @@ test('无落盘状态时 resume 返回 null', async () => {
   const { actions } = makeActions()
   assert.equal(await resume(store, actions), null)
 })
+
+test('failed 状态启动时直接返回，不再执行任何动作', async () => {
+  const store = createMemoryStore()
+  await schedule(store, 'pkg', '2.0.0')
+  await resume(store, makeActions().actions)
+  const failing = makeActions({ runUpdate: async () => ({ ok: false, message: '插件被占用' }) })
+  failing.boot.value = 'boot-B'
+  const failedState = await resume(store, failing.actions)
+  assert.equal(failedState.phase, 'failed')
+
+  // 下一次启动：不会再尝试，也不会改状态，失败不会随每次启动重演。
+  const idle = makeActions()
+  idle.boot.value = 'boot-C'
+  const again = await resume(store, idle.actions)
+  assert.equal(again.phase, 'failed')
+  assert.deepEqual(idle.calls, [])
+  assert.deepEqual(await store.load(), failedState)
+})
