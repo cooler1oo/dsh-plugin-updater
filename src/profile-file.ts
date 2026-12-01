@@ -100,6 +100,25 @@ export function readDependency(name: string): string | null {
 }
 
 /**
+ * 把依赖表里某个包的版本写法改成指定值；没有这一行就补一行。
+ * @param name - 包名。
+ * @param version - 版本。
+ * @returns 是否写入成功。
+ */
+export function setDependency(name: string, version: string): boolean {
+  const path = profilePackageJson()
+  if (path === null) return false
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { dependencies?: Record<string, string> }
+    parsed.dependencies = { ...(parsed.dependencies ?? {}), [name]: version }
+    writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * node_modules 里是否真有这个包。
  *
  * 只看目录在不在不够：市场更新失败后目录可能还在、里面已经被清空（实测残留 0 个文件）。

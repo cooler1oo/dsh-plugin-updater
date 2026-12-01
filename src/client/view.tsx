@@ -228,6 +228,8 @@ export function UpdaterPanel(): JSX.Element {
           <div className="upd-sec">基础设置</div>
           <Toggle label="自动更新" hint="开启后检测到新版本会自行安装" value={config.autoUpdate}
             onChange={(v) => { void onChange({ autoUpdate: v }) }} />
+          <Toggle label="优先直装" hint="只覆盖目标插件自己的文件，不动其它插件（运行中更不容易失败）" value={config.preferDirect}
+            onChange={(v) => { void onChange({ preferDirect: v }) }} />
           <NumberField label="检查间隔" hint="两次检查之间等待的秒数（最短 10 秒）" value={config.checkIntervalSeconds}
             onChange={(v) => { void onChange({ checkIntervalSeconds: v }) }} />
           <TextField label="活动时段" hint="该时段外不检查也不更新" value={config.activeWindow}

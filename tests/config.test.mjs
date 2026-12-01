@@ -32,6 +32,7 @@ test('格式非法时按全天放行，避免误停', () => {
 test('默认配置与约定一致', () => {
   assert.deepEqual(DEFAULT_CONFIG, {
     autoUpdate: true,
+    preferDirect: false,
     checkIntervalSeconds: 30,
     activeWindow: '08:00-23:10',
     allowRestart: true,

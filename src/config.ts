@@ -17,6 +17,7 @@ type FieldSpec =
 /** 配置字段表：默认值与取值规则。 */
 const CONFIG_FIELDS = {
   autoUpdate: { kind: 'boolean', default: true },
+  preferDirect: { kind: 'boolean', default: false },
   checkIntervalSeconds: { kind: 'number', default: 30, min: 10, max: 86400 },
   activeWindow: { kind: 'string', default: '08:00-23:10' },
   allowRestart: { kind: 'boolean', default: true },

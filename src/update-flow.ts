@@ -183,7 +183,19 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     // 市场更新失败后会还原 package.json，却不还原它自己摘掉的 bundles：插件会
     // 因此从"启用"变成"停用"。先留一份快照，失败后补回去。
     const bundlesBefore = profile.readBundles()
-    const outcome = await market.update(item)
+    // 直装优先：市场的更新会把整棵树重链一遍，撞上运行中的 DSH 就失败并把目录清空。
+    let outcome: UpdateOutcome
+    const direct = item.target === null || !state.config.preferDirect ? null : await pnpm.install(name, item.target)
+    if (direct !== null && direct.ok) {
+      log(`直装 ${name}@${item.target}：${direct.detail}`)
+      outcome = {
+        name, from: item.installed, to: item.target ?? item.installed, result: 'succeeded',
+        note: '已覆盖安装，重启 DSH 后生效', finishedAt: new Date().toISOString(),
+      }
+    } else {
+      if (direct !== null) log(`直装 ${name}@${item.target} 失败，转市场：${direct.detail}`)
+      outcome = await market.update(item)
+    }
 
     // 市场把这次更新挂进 drain 队列等会话让出：这不是失败，也不能算完成。
     // 记下操作 id，等下一个插件启动时再去看它到底有没有装成。

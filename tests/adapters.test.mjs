@@ -89,6 +89,17 @@ test('市场更新成功：写历史、移出快照、不碰 pnpm', async () => 
   assert.deepEqual(state.snapshot.items, [])
 })
 
+test('preferDirect：跳过市场，直接覆盖安装目标版本', async () => {
+  const { state, runUpdate, calls, historyEntries } = setup()
+  state.setConfig({ ...DEFAULT_CONFIG, preferDirect: true })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, true)
+  assert.equal(calls.updates, 0)
+  assert.deepEqual(calls.pnpm, [['dsh-pet', '1.1.0']])
+  assert.equal(historyEntries[0].result, 'succeeded')
+  assert.equal(historyEntries[0].note, '已覆盖安装，重启 DSH 后生效')
+})
+
 test('市场排队：记录操作 id 并停住本轮，不写历史', async () => {
   const { runUpdate, box, historyEntries } = setup({
     market: { update: async () => outcome('deferred', { operationId: 'op1', note: '等会话空闲' }) },
