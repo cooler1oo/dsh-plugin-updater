@@ -7,6 +7,8 @@ export interface StatusResponse {
   snapshot: Snapshot
   config: UpdaterConfig
   history: HistoryEntry[]
+  /** 已排进市场队列、还没落地的更新；没有时为 null。 */
+  pending?: { name: string; operationId: string; note: string; since: string } | null
 }
 
 /** 请求 JSON。 */

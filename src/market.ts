@@ -99,6 +99,21 @@ function pickFailure(body: unknown): { code: string; message: string; retryable?
   return retryable === undefined ? { code, message } : { code, message, retryable }
 }
 
+/**
+ * 从操作对象里取出"还在等谁"的信息。
+ *
+ * 市场把请求排进 drain 队列后会挂一个 wait 字段，说明它在等哪个会话让出。
+ * 这是"已排队"而不是"失败"，必须让调用方看得到。
+ */
+function pickWait(operation: unknown): { reason: string; activeCount: number } | null {
+  const wait = (operation as { wait?: unknown } | null)?.wait
+  if (wait === null || wait === undefined || typeof wait !== 'object') return null
+  const w = wait as { reason?: unknown; activeCount?: unknown }
+  const reason = typeof w.reason === 'string' ? w.reason : 'unknown'
+  const activeCount = typeof w.activeCount === 'number' ? w.activeCount : 0
+  return { reason, activeCount }
+}
+
 /** 真实市场客户端（检测用）。 */
 export function createMarketClient(): MarketClient {
   return {
@@ -137,11 +152,16 @@ export function createUpdateApi(): UpdateApi {
       const body = await res.json().catch(() => null) as { operation?: { operationId?: string; state?: string } } | null
       const operationId = body?.operation?.operationId ?? null
       const state = body?.operation?.state ?? (res.ok ? 'queued' : 'rejected')
-      const failure = pickFailure(body)
+      // 失败信息既可能挂在顶层（错误响应），也可能挂在 operation 里（终态响应）。
+      const failure = pickFailure(body) ?? pickFailure(body?.operation)
+      const wait = pickWait(body?.operation)
       if (!res.ok && failure === undefined) {
         return { operationId: null, state, failure: { code: `HTTP_${res.status}`, message: `市场返回 HTTP ${res.status}` } }
       }
-      return failure === undefined ? { operationId, state } : { operationId, state, failure }
+      const started: { operationId: string | null; state: string; wait?: { reason: string; activeCount: number } | null; failure?: { code: string; message: string; retryable?: boolean } } = { operationId, state }
+      if (wait !== null) started.wait = wait
+      if (failure !== undefined) started.failure = failure
+      return started
     },
     async poll(operationId: string) {
       const res = await fetchWithTimeout(
@@ -152,8 +172,10 @@ export function createUpdateApi(): UpdateApi {
       }
       const op = body.operation ?? {}
       const failure = pickFailure({ failure: op.failure })
-      const result: { state: string; installedVersion?: string; failure?: typeof failure } = { state: op.state ?? 'unknown' }
+      const result: { state: string; installedVersion?: string; wait?: { reason: string; activeCount: number } | null; failure?: typeof failure } = { state: op.state ?? 'unknown' }
       if (op.installedVersion !== undefined) result.installedVersion = op.installedVersion
+      const wait = pickWait(op)
+      if (wait !== null) result.wait = wait
       if (failure !== undefined) result.failure = failure
       return result
     },

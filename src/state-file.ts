@@ -46,6 +46,50 @@ export function createStateStore(filename = 'restart-state.json'): StateStore {
   }
 }
 
+/** 一个已排进市场队列、还没落地的更新操作。 */
+export interface PendingUpdate {
+  /** 插件名。 */
+  name: string
+  /** 市场操作 id。 */
+  operationId: string
+  /** 给人看的排队说明。 */
+  note: string
+  /** 登记时间（ISO 字符串）。 */
+  since: string
+}
+
+/** 排队文件的路径。 */
+function pendingPath(): string {
+  return join(ensureDir(), 'pending-update.json')
+}
+
+/** 读取当前排队中的更新；没有或损坏时返回 null。 */
+export function readPending(): PendingUpdate | null {
+  try {
+    const parsed = JSON.parse(readFileSync(pendingPath(), 'utf8')) as unknown
+    if (parsed === null || typeof parsed !== 'object') return null
+    const p = parsed as Partial<PendingUpdate>
+    if (typeof p.name !== 'string' || typeof p.operationId !== 'string') return null
+    return { name: p.name, operationId: p.operationId, note: typeof p.note === 'string' ? p.note : '', since: typeof p.since === 'string' ? p.since : '' }
+  } catch {
+    return null
+  }
+}
+
+/** 登记一个排队中的更新。 */
+export function writePending(pending: PendingUpdate): void {
+  try {
+    writeFileSync(pendingPath(), JSON.stringify(pending, null, 2) + '\n', 'utf8')
+  } catch {
+    // 落盘失败不影响本次运行，只是重启后看不到"排队中"。
+  }
+}
+
+/** 清除排队登记。 */
+export function clearPendingUpdate(): void {
+  try { rmSync(pendingPath()) } catch { /* 不存在就当作已清空 */ }
+}
+
 /** 磁盘实现：更新历史。 */
 export function createHistoryStore(filename = 'history.json'): HistoryStore {
   const path = (): string => join(ensureDir(), filename)

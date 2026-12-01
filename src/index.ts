@@ -11,9 +11,9 @@ import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { detect } from './detector.ts'
 import { baseUrl, createMarketClient, createUpdateApi, setMarketPort } from './market.ts'
-import { updateOne, needsRestart } from './updater.ts'
+import { updateOne, needsRestart, isRetryable } from './updater.ts'
 import { appendEntry, createMemoryStore } from './history.ts'
-import { createHistoryStore, createStateStore } from './state-file.ts'
+import { createHistoryStore, createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
 import { workspaceFile, profileDirs } from './profile-file.ts'
 import { applyExemption } from './exemption.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
@@ -21,7 +21,7 @@ import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { reachedBroadcastTime } from './clock.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
-import { logInfo } from './log.ts'
+import { logError, logInfo } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
 /** Cordis 插件名。 */
@@ -47,10 +47,21 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const restartStore = createStateStore()
   const memoryHistory = createMemoryStore()
 
-  /** 更新一个插件并落历史。 */
-  const runUpdate = async (name: string): Promise<{ ok: boolean; message?: string }> => {
+  /**
+   * 更新一个插件并落历史。
+   *
+   * `halted` 表示本轮不该再继续尝试别的插件：市场同一时刻只允许一个更新
+   * 操作，硬着头皮往下点只会收到 OPERATION_BUSY，白记一堆失败。
+   */
+  const runUpdate = async (name: string): Promise<{ ok: boolean; message?: string; halted?: boolean }> => {
     const item = state.snapshot.items.find(i => i.name === name)
     if (item === undefined) return { ok: false, message: '该插件不在可更新列表中' }
+
+    // 上一轮触发后市场还在排队：再点也是被拒，直接告诉用户等它。
+    const queued = readPending()
+    if (queued !== null) {
+      return { ok: false, message: `${queued.name} 仍在排队（${queued.note}），等它完成后再更新其它插件`, halted: true }
+    }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
     // 以 UPDATE_REJECTED 拒绝；失败原因要落日志，不能再静默吞掉。
@@ -65,6 +76,20 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     }
 
     const outcome = await updateOne(updateApi, item)
+
+    // 市场把这次更新挂进 drain 队列等会话让出：这不是失败，也不能算完成。
+    // 记下操作 id，等下一个插件启动时再去看它到底有没有装成。
+    if (outcome.result === 'deferred') {
+      if (outcome.operationId !== undefined) {
+        writePending({
+          name, operationId: outcome.operationId,
+          note: outcome.note ?? '', since: new Date().toISOString(),
+        })
+      }
+      logInfo(`排队 ${name}：${outcome.note ?? ''}`)
+      return { ok: true, message: outcome.note ?? '已排队，稍后自动执行', halted: true }
+    }
+
     const entries = await appendEntry(historyStore, { ...outcome, trigger: 'manual' })
     state.setHistory(entries)
     await memoryHistory.save(entries)
@@ -76,9 +101,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       })
       return { ok: false, message: '插件被占用，已排入重启后更新队列' }
     }
-    return outcome.result === 'succeeded'
-      ? { ok: true }
-      : { ok: false, message: outcome.failure?.message ?? '更新失败' }
+    if (outcome.result === 'succeeded') return { ok: true }
+    // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
+    return { ok: false, message: outcome.failure?.message ?? '更新失败', halted: isRetryable(outcome.failure) }
   }
 
   /** 生成当天播报。 */
@@ -154,6 +179,42 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   ctx.effect(() => {
     /**
+     * 收尾上一次排队中的更新。
+     *
+     * 市场在排队项完成后不会通知我们，唯一可靠的时机是插件下次启动：
+     * 这时读一次操作状态，把结果补进历史，然后清掉登记。
+     */
+    const settlePending = async (): Promise<void> => {
+      const pending = readPending()
+      if (pending === null) return
+      try {
+        const res = await fetch(
+          `${baseUrl()}/dsh-market/api/v1/operations?operationId=${encodeURIComponent(pending.operationId)}`,
+        )
+        if (!res.ok) { clearPendingUpdate(); return }
+        const body = await res.json() as { operation?: { state?: string; installedVersion?: string } }
+        const op = body.operation ?? {}
+        const opState = op.state ?? 'unknown'
+        if (opState === 'succeeded' || opState === 'failed' || opState === 'cancelled' || opState === 'rolled-back') {
+          const entries = await appendEntry(historyStore, {
+            name: pending.name, from: '', to: op.installedVersion ?? '',
+            result: opState === 'succeeded' ? 'succeeded' : 'failed',
+            ...(opState === 'succeeded' ? {} : { failure: { code: `QUEUED_${opState.toUpperCase()}`, message: `排队更新最终${opState}` } }),
+            finishedAt: new Date().toISOString(), trigger: 'auto' as const,
+          })
+          state.setHistory(entries)
+          await memoryHistory.save(entries)
+          clearPendingUpdate()
+          logInfo(`排队更新收尾 ${pending.name}：${opState}`)
+        }
+      } catch (error) {
+        logError('settlePending', error)
+      }
+    }
+
+    void settlePending()
+
+    /**
      * 一轮巡查。
      *
      * 整体包一层 try/catch：插件跑在宿主进程里，一个未捕获的 Promise 拒绝
@@ -167,7 +228,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (!state.config.autoUpdate) return
         for (const item of snapshot.items) {
           try {
-            await runUpdate(item.name)
+            const result = await runUpdate(item.name)
+            // 排队或被市场拒绝：本轮到此为止，继续点只会白记失败。
+            if (result.halted === true) break
           } catch {
             // 单个插件失败不影响后续插件。
           }

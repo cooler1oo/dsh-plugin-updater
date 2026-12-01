@@ -25,6 +25,7 @@ export function UpdaterPanel(): JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [news, setNews] = useState<{ date: string; content: string } | null>(null)
+  const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -32,6 +33,7 @@ export function UpdaterPanel(): JSX.Element {
       setSnapshot(data.snapshot)
       setConfig(data.config)
       setHistory(data.history ?? [])
+      setPending(data.pending ?? null)
       setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -101,6 +103,14 @@ export function UpdaterPanel(): JSX.Element {
         ))}
       </div>
 
+      {pending !== null ? (
+        <div className="upd-card" style={{ marginBottom: 14 }}>
+          <div className="upd-label">排队中的更新</div>
+          <div className="upd-name" style={{ marginTop: 6 }}>{pending.name}</div>
+          <div className="upd-label" style={{ marginTop: 4 }}>{pending.note}</div>
+        </div>
+      ) : null}
+
       {tab === 'overview' ? (
         <div className="upd-card">
           <div className="upd-num">{count}</div>
@@ -132,8 +142,8 @@ export function UpdaterPanel(): JSX.Element {
                     <div className="upd-name">{h.name}</div>
                     <div className="upd-ver">{h.from} → {h.to} · {h.finishedAt.slice(5, 16).replace('T', ' ')}</div>
                   </div>
-                  <span className={'upd-badge ' + (h.result === 'succeeded' ? 'ok' : 'err')}>
-                    {h.result === 'succeeded' ? '成功' : '失败'}
+                  <span className={'upd-badge ' + badgeOf(h.result).tone}>
+                    {badgeOf(h.result).text}
                   </span>
                 </div>
               ))}
@@ -179,6 +189,14 @@ export function UpdaterPanel(): JSX.Element {
       ) : null}
     </div>
   )
+}
+
+/** 把更新结果翻译成徽章的文字与颜色。 */
+function badgeOf(result: string): { text: string; tone: string } {
+  if (result === 'succeeded') return { text: '成功', tone: 'ok' }
+  if (result === 'skipped') return { text: '无需更新', tone: 'idle' }
+  if (result === 'deferred') return { text: '排队中', tone: 'warn' }
+  return { text: '失败', tone: 'err' }
 }
 
 /** 标签页定义。 */

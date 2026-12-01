@@ -3,15 +3,28 @@
  *
  * 串行执行：市场一次只允许一个更新操作在跑，并发触发会相互打断。
  * 触发后轮询操作状态，直到进入终态。
+ *
+ * 有一种状态必须区别对待：市场把请求排进 drain 队列后，会一直挂着等
+ * agent 会话让出（wait.reason === 'agents'）。这不是失败——它会在会话结束
+ * 后自己执行。同步空等没有意义（我们正跑在那个会话里），所以直接记为
+ * "已排队"。
  */
 import type { UpdateItem } from './types.ts'
+
+/** 市场给出的"还在等谁"的信息。 */
+export interface OperationWait {
+  /** 等待原因；`agents` 表示有会话正在运行。 */
+  reason: string
+  /** 正在运行的会话数量。 */
+  activeCount: number
+}
 
 /** 注入点：把市场更新接口换掉，测试不必真的装插件。 */
 export interface UpdateApi {
   /** 触发一个包更新，返回操作 id。 */
-  start(name: string): Promise<{ operationId: string | null; state: string; failure?: Failure }>
+  start(name: string): Promise<{ operationId: string | null; state: string; wait?: OperationWait | null; failure?: Failure }>
   /** 查询操作状态。 */
-  poll(operationId: string): Promise<{ state: string; installedVersion?: string; failure?: Failure }>
+  poll(operationId: string): Promise<{ state: string; installedVersion?: string; wait?: OperationWait | null; failure?: Failure }>
 }
 
 /** 失败信息。 */
@@ -28,8 +41,14 @@ export interface UpdateOutcome {
   operationId?: string
   from: string
   to: string
-  result: 'succeeded' | 'failed' | 'skipped'
+  /**
+   * succeeded：已装好；failed：失败；skipped：市场认为无需动作；
+   * deferred：已排进市场队列，等条件满足后自行执行。
+   */
+  result: 'succeeded' | 'failed' | 'skipped' | 'deferred'
   failure?: Failure
+  /** 给人看的补充说明（例如排队原因）。 */
+  note?: string
   finishedAt: string
 }
 
@@ -56,6 +75,19 @@ export function needsRestart(failure: Failure | undefined): boolean {
 export function isRetryable(failure: Failure | undefined): boolean {
   if (failure === undefined) return false
   return failure.retryable === true || RETRYABLE.has(failure.code)
+}
+
+/**
+ * 把市场的等待信息翻译成一句人话。
+ * @param wait - 等待信息。
+ * @returns 说明文本。
+ */
+export function describeWait(wait: OperationWait): string {
+  if (wait.reason === 'agents') {
+    const who = wait.activeCount > 0 ? `${wait.activeCount} 个会话正在运行` : '有会话正在运行'
+    return `已排队：${who}，等它们结束后自动执行`
+  }
+  return `已排队：等待 ${wait.reason} 结束`
 }
 
 /**
@@ -97,6 +129,17 @@ export async function updateOne(
   }
 
   base.operationId = started.operationId
+
+  // 触发时就已经在排队（市场直接告诉我们它在等谁），不必再轮询。
+  if (started.wait !== null && started.wait !== undefined) {
+    return {
+      ...base,
+      result: 'deferred',
+      note: describeWait(started.wait),
+      finishedAt: new Date().toISOString(),
+    }
+  }
+
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const state = await api.poll(started.operationId)
@@ -109,6 +152,15 @@ export async function updateOne(
         result: 'failed',
         finishedAt: new Date().toISOString(),
         failure: state.failure ?? { code: 'UPDATE_FAILED', message: `操作进入 ${state.state} 状态` },
+      }
+    }
+    // 市场挂着等 agent 让出：交给它自己继续，我们不再阻塞。
+    if (state.wait !== null && state.wait !== undefined) {
+      return {
+        ...base,
+        result: 'deferred',
+        note: describeWait(state.wait),
+        finishedAt: new Date().toISOString(),
       }
     }
     await new Promise(resolve => setTimeout(resolve, pollIntervalMs))

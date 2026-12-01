@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
+import { readPending } from './state-file.ts'
 
 /**
  * 路由前缀。
@@ -40,7 +41,7 @@ export interface RouteDeps {
   /** 触发一次检测。 */
   refresh: () => Promise<Snapshot>
   /** 更新一个插件。 */
-  update: (name: string) => Promise<{ ok: boolean; message?: string }>
+  update: (name: string) => Promise<{ ok: boolean; message?: string; halted?: boolean }>
   /** 回退一个插件。 */
   rollback: (name: string) => Promise<{ ok: boolean; message?: string }>
   /** 读取历史。 */
@@ -130,7 +131,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history, build: BUILD_STAMP }))
+  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history, pending: readPending(), build: BUILD_STAMP }))
   post('refresh', async () => ({ snapshot: await deps.refresh() }))
   post('update', async body => {
     const name = typeof body.name === 'string' ? body.name : ''

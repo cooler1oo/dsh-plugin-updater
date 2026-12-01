@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { updateOne, needsRestart, isRetryable } from '../lib/test/updater.js'
+import { updateOne, needsRestart, isRetryable, describeWait } from '../lib/test/updater.js'
 import { appendEntry, createMemoryStore } from '../lib/test/history.js'
 
 const item = { name: 'pkg', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
@@ -59,6 +59,35 @@ test('超时记为 UPDATE_TIMEOUT', async () => {
   const out = await updateOne(api, item, { pollIntervalMs: 1, timeoutMs: 20 })
   assert.equal(out.result, 'failed')
   assert.equal(out.failure.code, 'UPDATE_TIMEOUT')
+})
+
+test('市场把请求排进 drain 队列时记为排队，不空等到超时', async () => {
+  let polled = false
+  const api = {
+    start: async () => ({ operationId: 'op1', state: 'queued', wait: { reason: 'agents', activeCount: 2 } }),
+    poll: async () => { polled = true; return { state: 'running' } },
+  }
+  const out = await updateOne(api, item, { pollIntervalMs: 1, timeoutMs: 20 })
+  assert.equal(out.result, 'deferred')
+  assert.equal(polled, false)
+  assert.match(out.note, /2 个会话/)
+  assert.equal(out.operationId, 'op1')
+})
+
+test('轮询中才出现的排队同样记为排队', async () => {
+  const api = {
+    start: async () => ({ operationId: 'op1', state: 'queued' }),
+    poll: async () => ({ state: 'queued', wait: { reason: 'agents', activeCount: 1 } }),
+  }
+  const out = await updateOne(api, item, { pollIntervalMs: 1, timeoutMs: 50 })
+  assert.equal(out.result, 'deferred')
+  assert.match(out.note, /1 个会话/)
+})
+
+test('排队说明把等待原因翻译成人话', () => {
+  assert.match(describeWait({ reason: 'agents', activeCount: 3 }), /3 个会话正在运行/)
+  assert.match(describeWait({ reason: 'agents', activeCount: 0 }), /有会话正在运行/)
+  assert.match(describeWait({ reason: 'lock', activeCount: 0 }), /lock/)
 })
 
 test('bundle-in-use 判定为需要重启', () => {
