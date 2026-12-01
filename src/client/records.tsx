@@ -143,8 +143,10 @@ function LogEntry({ entry, expanded, onToggle }: {
   const [notes, setNotes] = useState<ChangelogResult | null>(null)
   const [notesLoading, setNotesLoading] = useState(false)
 
+  // 依赖里不能放 notes / notesLoading：setNotesLoading(true) 会触发重跑并执行清理，
+  // 把还在飞的请求标记成失效，结果永远停在「正在读取更新说明…」。
   useEffect(() => {
-    if (!expanded || entry.result !== 'succeeded' || notes !== null || notesLoading) return
+    if (!expanded || entry.result !== 'succeeded') return
     let alive = true
     setNotesLoading(true)
     fetchChangelog(entry.name, entry.to)
@@ -152,7 +154,7 @@ function LogEntry({ entry, expanded, onToggle }: {
       .catch(() => { if (alive) setNotes({ kind: 'none', commits: [] }) })
       .finally(() => { if (alive) setNotesLoading(false) })
     return () => { alive = false }
-  }, [expanded, entry.result, entry.name, entry.to, notes, notesLoading])
+  }, [expanded, entry.result, entry.name, entry.to])
 
   const badge = badgeOf(entry.result)
   const from = entry.from === '' ? '?' : entry.from

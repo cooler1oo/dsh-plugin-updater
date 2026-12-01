@@ -37,6 +37,17 @@ export async function appendEntry(store: HistoryStore, entry: HistoryEntry, limi
   return next
 }
 
+/** 同一插件同一目标版本最近一次尝试的时间（毫秒）；从没试过返回 null。 */
+export function lastAttemptAt(entries: HistoryEntry[], name: string, target: string): number | null {
+  let latest: number | null = null
+  for (const entry of entries) {
+    if (entry.name !== name || entry.to !== target) continue
+    const at = Date.parse(entry.finishedAt)
+    if (Number.isFinite(at) && (latest === null || at > latest)) latest = at
+  }
+  return latest
+}
+
 /** 内存实现，供测试与降级使用。 */
 export function createMemoryStore(initial: HistoryEntry[] = []): HistoryStore {
   let entries = initial

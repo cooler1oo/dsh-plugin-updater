@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ConfigStore } from './config.ts'
 import { UpdaterState } from './state.ts'
 import type { UpdateOutcome } from './updater.ts'
+import { lastAttemptAt } from './history.ts'
 import type { HistoryEntry } from './history.ts'
 import { pruneHistory } from './history-prune.ts'
 import { rollbackOptions } from './rollback-plan.ts'
@@ -37,6 +38,9 @@ export const name = 'dsh-plugin-updater'
 export const inject = ['webServer']
 
 export { DEFAULT_CONFIG, normalizeConfig } from './config.ts'
+
+/** 自动更新对同一版本的冷静期：失败后 30 分钟内不再自动重试。 */
+const AUTO_RETRY_COOLDOWN_MS = 30 * 60_000
 
 /** 对外再导出活动时段判定，便于测试与排查。 */
 export { inActiveWindow }
@@ -150,8 +154,16 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     if (record === undefined) {
       // 市场只对做过兼容性校验、留下恢复点的那次操作开放回退。
       const last = state.history.find(h => h.name === name && h.operationId !== undefined)
-      if (last?.operationId === undefined) return { ok: false, message: '没有可供回退的恢复点' }
-      done = await adapters.market.rollback(last.operationId)
+      const previous = latest?.from ?? ''
+      if (last?.operationId !== undefined) {
+        done = await adapters.market.rollback(last.operationId)
+      } else if (previous !== '') {
+        // 直装更新不经过市场，没有恢复点；直接装回上一版。
+        const direct = await adapters.pnpm.install(name, previous)
+        done = direct.ok ? { ok: true } : { ok: false, message: direct.detail }
+      } else {
+        return { ok: false, message: '没有可供回退的恢复点' }
+      }
     } else {
       const viaMarket = record.operationId === undefined
         ? { ok: false, message: '该记录没有市场操作 id' }
@@ -355,15 +367,13 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           state.setSnapshot({ ...state.snapshot, checkedAt: snapshot.checkedAt, error: snapshot.error })
         }
         if (!state.config.autoUpdate) return
-        // 同一目标版本上永久失败或等着重启的，不再每轮重试：Windows 下 pnpm 替换
-        // 被占用的插件目录前会先清空目标目录，重试一次就多一次把插件弄坏的机会。
-        const dead = new Set(
-          state.history
-            .filter(entry => entry.result === 'failed' && entry.status !== 'retryable')
-            .map(entry => `${entry.name}@${entry.to}`),
-        )
+        // 同一目标版本失败后先冷静 30 分钟再自动重试。以前是永久拉黑，结果市场
+        // 一次临时拒绝（比如「有会话在运行」）就把这个版本挡到用户手动点为止。
+        // 冷静期仍然挡着高频重试：文件被占用的失败每 30 秒重来一次没有意义。
         for (const item of snapshot.items) {
-          if (item.target !== null && dead.has(`${item.name}@${item.target}`)) continue
+          if (item.target === null) continue
+          const last = lastAttemptAt(state.history, item.name, item.target)
+          if (last !== null && Date.now() - last < AUTO_RETRY_COOLDOWN_MS) continue
           try {
             const result = await runUpdate(item.name, 'auto')
             // 排队或被市场拒绝：本轮到此为止，继续点只会白记失败。
