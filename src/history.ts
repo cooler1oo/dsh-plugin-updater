@@ -4,17 +4,19 @@
  * 只记录外部可观察的事实：什么时候、哪个插件、从什么版本到什么版本、
  * 结果如何、失败原因是什么。文件是普通 JSON，放在插件数据目录。
  */
-import type { UpdateOutcome } from './updater.ts'
+import type { UpdateOutcome, UpdateStatus } from './updater.ts'
 
 /** 历史记录的执行方式。 */
-export type Trigger = 'auto' | 'manual'
+export type Trigger = 'auto' | 'manual' | 'restart-resume'
 
 /** 一条历史记录。 */
 export interface HistoryEntry extends UpdateOutcome {
-  /** 谁触发的：自动或手动。 */
+  /** 谁触发的：自动、手动，或重启后补做。 */
   trigger: Trigger
   /** 是否走了重启链路。 */
   restarted?: boolean
+  /** 结局分类；写历史前一定填好。 */
+  status: UpdateStatus
 }
 
 /** 注入点：把历史存储换掉，测试用内存实现。 */

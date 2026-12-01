@@ -11,7 +11,6 @@ import type { UpdateOutcome } from './updater.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
-import { needsRestart, isRetryable } from './updater.ts'
 import { createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
 import { drainState } from './pending.ts'
 import { createDeferredQueue, verdict } from './deferred.ts'
@@ -25,7 +24,7 @@ import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { MachineActions } from './restart-machine.ts'
 import { createAdapters } from './adapters.ts'
-import { createRunUpdate, STALE_PENDING_MS } from './update-flow.ts'
+import { createRunUpdate, settleDeferred, STALE_PENDING_MS } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
@@ -191,7 +190,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
             const installed = (await adapters.market.installedVersions())?.[name] ?? null
             if (installed !== null && installed === saved.target) return { ok: true, message: '重启后已由市场装好' }
           }
-          const result = await runUpdate(name, 'auto')
+          const result = await runUpdate(name, 'restart-resume')
           return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
         },
       }
@@ -231,17 +230,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           staleMs: STALE_PENDING_MS,
         })
         if (decision.kind === 'wait' || decision.kind === 'continue') return
-        const entries = await adapters.history.append(decision.kind === 'succeeded'
-          ? {
-              name: pending.name, from: pending.from, to: decision.to, result: 'succeeded' as const,
-              finishedAt: new Date().toISOString(), trigger: 'auto' as const,
-            }
-          : {
-              name: pending.name, from: pending.from, to: pending.to, result: 'failed' as const,
-              failure: { code: decision.code, message: decision.message },
-              finishedAt: new Date().toISOString(), trigger: 'auto' as const,
-            })
-        state.setHistory(entries)
+        state.setHistory(await settleDeferred(adapters.history, pending, decision))
         clearPendingUpdate()
         logInfo(`排队更新收尾 ${pending.name}：${decision.kind}`)
       } catch (error) {
@@ -279,11 +268,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           state.setSnapshot({ ...state.snapshot, checkedAt: snapshot.checkedAt, error: snapshot.error })
         }
         if (!state.config.autoUpdate) return
-        // 同一目标版本上永久失败过的，不再每轮重试：Windows 下 pnpm 替换被占用的
-        // 插件目录前会先清空目标目录，重试一次就多一次把插件弄坏的机会。
+        // 同一目标版本上永久失败或等着重启的，不再每轮重试：Windows 下 pnpm 替换
+        // 被占用的插件目录前会先清空目标目录，重试一次就多一次把插件弄坏的机会。
         const dead = new Set(
           state.history
-            .filter(entry => entry.result === 'failed' && !isRetryable(entry.failure))
+            .filter(entry => entry.result === 'failed' && entry.status !== 'retryable')
             .map(entry => `${entry.name}@${entry.to}`),
         )
         for (const item of snapshot.items) {

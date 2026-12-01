@@ -190,3 +190,66 @@ test('history 适配器收到当前触发来源', async () => {
   await runUpdate('dsh-pet', 'auto')
   assert.equal(historyEntries[0].trigger, 'auto')
 })
+test('成功：outcome 带状态、已装版本、耗时与触发来源', async () => {
+  const { runUpdate, historyEntries } = setup()
+  const result = await runUpdate('dsh-pet', 'restart-resume')
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 'succeeded')
+  assert.equal(result.failureCode, undefined)
+  assert.equal(result.needsRestart, false)
+  assert.equal(result.installedVersion, '1.1.0')
+  assert.equal(typeof result.durationMs, 'number')
+  assert.equal(result.trigger, 'restart-resume')
+  // 控制台历史与播报读同一条记录：字段名与值完全一致。
+  assert.equal(historyEntries[0].status, result.status)
+  assert.equal(historyEntries[0].installedVersion, result.installedVersion)
+  assert.equal(historyEntries[0].durationMs, result.durationMs)
+})
+
+test('可重试失败：状态为 retryable，带失败码并停住本轮', async () => {
+  const { runUpdate, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'OPERATION_BUSY', message: '市场忙' } }) },
+    pnpm: { install: async () => ({ ok: false, detail: 'locked' }) },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'retryable')
+  assert.equal(result.failureCode, 'OPERATION_BUSY')
+  assert.equal(result.needsRestart, false)
+  assert.equal(result.installedVersion, '1.0.0')
+  assert.equal(result.halted, true)
+  assert.equal(historyEntries[0].status, 'retryable')
+  assert.equal(historyEntries[0].failureCode, 'OPERATION_BUSY')
+})
+
+test('需重启：bundle-in-use 记为 restart-required 并排进重启队列', async () => {
+  const { runUpdate, calls, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'bundle-in-use', message: '插件正在使用' } }) },
+    pnpm: { install: async () => ({ ok: false, detail: 'locked' }) },
+  })
+  const result = await runUpdate('dsh-pet', 'auto')
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'restart-required')
+  assert.equal(result.needsRestart, true)
+  assert.equal(result.failureCode, 'bundle-in-use')
+  assert.equal(result.halted, true)
+  assert.deepEqual(calls.scheduled, [['dsh-pet', '1.1.0']])
+  assert.equal(historyEntries[0].status, 'restart-required')
+  assert.equal(historyEntries[0].needsRestart, true)
+})
+
+test('永久失败：状态为 permanent，不停整轮', async () => {
+  const { runUpdate, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'UPDATE_FAILED', message: '包装不上' } }) },
+    pnpm: { install: async () => ({ ok: false, detail: 'locked' }) },
+  })
+  const result = await runUpdate('dsh-pet', 'auto')
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'permanent')
+  assert.equal(result.failureCode, 'UPDATE_FAILED')
+  assert.equal(result.needsRestart, false)
+  assert.equal(result.installedVersion, '1.0.0')
+  assert.equal(result.halted, false)
+  assert.equal(historyEntries[0].status, 'permanent')
+})
+

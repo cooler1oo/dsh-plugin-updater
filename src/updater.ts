@@ -50,7 +50,39 @@ export interface UpdateOutcome {
   /** 给人看的补充说明（例如排队原因）。 */
   note?: string
   finishedAt: string
+  /**
+   * 对外的结局分类。
+   *
+   * 控制台、历史与播报都读这一个字段，不再各自拿失败码猜结局。
+   */
+  status?: UpdateStatus
+  /** 失败码；成功时没有。 */
+  failureCode?: string
+  /** 是否必须重启 DSH 才能完成。 */
+  needsRestart?: boolean
+  /** 本次尝试结束时的已装版本。 */
+  installedVersion?: string
+  /** 本次编排的耗时（毫秒）。 */
+  durationMs?: number
 }
+
+/**
+ * 一次更新的结局。
+ *
+ * - succeeded：已经装好
+ * - retryable：稍后再试可能成功（市场忙、有会话占用）
+ * - restart-required：文件被占用，必须重启 DSH 才能继续
+ * - permanent：重试也不会好
+ * - deferred：已排进市场/重启队列，还没执行
+ * - skipped：市场认为无需动作，或插件不在可更新列表
+ */
+export type UpdateStatus =
+  | 'succeeded'
+  | 'retryable'
+  | 'restart-required'
+  | 'permanent'
+  | 'deferred'
+  | 'skipped'
 
 /** 需要等待重启才能继续的失败码。 */
 const NEEDS_RESTART = new Set(['bundle-in-use', 'RESTART_REQUIRED'])
@@ -75,6 +107,22 @@ export function needsRestart(failure: Failure | undefined): boolean {
 export function isRetryable(failure: Failure | undefined): boolean {
   if (failure === undefined) return false
   return failure.retryable === true || RETRYABLE.has(failure.code)
+}
+
+/**
+ * 归类一次更新的结局。
+ *
+ * 失败码只在这里解释一次；调用方只看 status，不再比对字符串。
+ * @param outcome - 更新结果。
+ * @returns 对外结论。
+ */
+export function statusOf(outcome: UpdateOutcome): UpdateStatus {
+  if (outcome.result === 'succeeded') return 'succeeded'
+  if (outcome.result === 'skipped') return 'skipped'
+  if (outcome.result === 'deferred') return 'deferred'
+  if (needsRestart(outcome.failure)) return 'restart-required'
+  if (isRetryable(outcome.failure)) return 'retryable'
+  return 'permanent'
 }
 
 /**
