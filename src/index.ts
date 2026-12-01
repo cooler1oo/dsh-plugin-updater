@@ -8,6 +8,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ConfigStore } from './config.ts'
 import { UpdaterState } from './state.ts'
 import type { UpdateOutcome } from './updater.ts'
+import type { HistoryEntry } from './history.ts'
+import { pruneHistory } from './history-prune.ts'
+import { rollbackOptions } from './rollback-plan.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
@@ -128,6 +131,58 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     return { ok: result.ok, filename: result.filename }
   }
 
+  /**
+   * 回退一个插件。
+   *
+   * 不给版本时沿用原有行为：用市场的恢复点回退最近一次操作。给了版本且不是
+   * 最近一版时，先试那条成功记录的市场操作 id；市场拒绝或没有 id 就 pnpm
+   * 直装该旧版本，两种通道都失败才报错。成功后写一条回退记录，并给被回退的
+   * 那条成功记录打标记（界面据此把它从回退下拉里移除）。
+   */
+  const rollbackPlugin = async (name: string, version?: string): Promise<{ ok: boolean; message?: string }> => {
+    const succeeded = state.history.filter(h => h.name === name && h.result === 'succeeded' && h.to !== '')
+    const latest = succeeded[0]
+    const isLatest = version === undefined || version === '' || version === latest?.from
+    const record = isLatest ? undefined : succeeded.find(h => h.from === version && h.rolledBackAt === undefined)
+    if (!isLatest && record === undefined) return { ok: false, message: `没有可回退到 ${String(version)} 的成功记录` }
+
+    let done: { ok: boolean; message?: string }
+    if (record === undefined) {
+      // 市场只对做过兼容性校验、留下恢复点的那次操作开放回退。
+      const last = state.history.find(h => h.name === name && h.operationId !== undefined)
+      if (last?.operationId === undefined) return { ok: false, message: '没有可供回退的恢复点' }
+      done = await adapters.market.rollback(last.operationId)
+    } else {
+      const viaMarket = record.operationId === undefined
+        ? { ok: false, message: '该记录没有市场操作 id' }
+        : await adapters.market.rollback(record.operationId)
+      if (viaMarket.ok) {
+        done = viaMarket
+      } else {
+        const direct = await adapters.pnpm.install(name, record.from)
+        done = direct.ok
+          ? { ok: true }
+          : { ok: false, message: `${viaMarket.message ?? '市场回退失败'}；直装也失败：${direct.detail}` }
+      }
+    }
+    if (!done.ok) return done
+
+    const to = record === undefined ? latest?.from ?? '' : record.from
+    const marked = record ?? latest
+    const finishedAt = new Date().toISOString()
+    if (marked !== undefined) {
+      const next = state.history.map(entry => entry === marked ? { ...entry, rolledBackAt: finishedAt, rolledBackTo: to } : entry)
+      await adapters.history.replace(next)
+      state.setHistory(next)
+    }
+    const entry: HistoryEntry = {
+      name, from: latest?.to ?? '', to, result: 'succeeded', note: '回退',
+      trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
+    }
+    state.setHistory(await adapters.history.append(entry))
+    return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
+  }
+
   // 宿主的 Web 服务必须经 ctx.inject 回调取得；直接读 ctx.webServer 是 undefined。
   ctx.inject(['webServer'], (webCtx: unknown) => {
     const ws = (webCtx as { webServer?: { port?: number } }).webServer
@@ -143,15 +198,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         },
         update: runUpdate,
         updateAll: runUpdateAll,
-        rollback: async (name) => {
-          // 回退按 operationId 定位：市场只对做过兼容性校验、留下恢复点的那次
-          // 操作开放回退。找不到记录就说明没有可回退的恢复点。
-          const last = state.history.find(h => h.name === name && h.operationId !== undefined)
-          if (last?.operationId === undefined) {
-            return { ok: false, message: '没有可供回退的恢复点' }
-          }
-          return await adapters.market.rollback(last.operationId)
-        },
+        rollback: rollbackPlugin,
+        rollbackVersions: (name) => rollbackOptions(state.history, name, new Date()),
+        changelog: async (name, target) => await changelog.fetch(name, target),
         history: async () => await adapters.history.load(),
         broadcast: async (date) => {
           const target = date ?? daily.today()
@@ -216,6 +265,31 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   }, 'dsh-plugin-updater: restart-resume')
 
   ctx.effect(() => {
+
+    /** 当天的清理是否已经做过（按本机日期判断）。 */
+    let prunedDay = ''
+    /**
+     * 按保留期清理历史并写回。
+     *
+     * 启动时跑一次，之后每天第一次巡查再跑一次；失败不影响更新，下次巡查重试。
+     */
+    const pruneIfDue = async (): Promise<void> => {
+      const day = new Date().toDateString()
+      if (prunedDay === day) return
+      try {
+        const entries = await adapters.history.load()
+        const kept = pruneHistory(entries, new Date(), state.config.historyRetentionDays)
+        if (kept.length !== entries.length) {
+          await adapters.history.replace(kept)
+          state.setHistory(kept)
+          logInfo(`历史清理：删除 ${entries.length - kept.length} 条超过 ${state.config.historyRetentionDays} 天的记录`)
+        }
+        prunedDay = day
+      } catch (error) {
+        logError('prune-history', error)
+      }
+    }
+
     /**
      * 收尾上一次排队中的更新。
      *
@@ -266,6 +340,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     let ticking = false
     const tickOnce = async (): Promise<void> => {
       try {
+        await pruneIfDue()
         if (!inActiveWindow(state.config.activeWindow)) return
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
@@ -342,6 +417,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       } catch (error) {
         logError('load-history', error)
       }
+      // 启动先清一次超期记录，之后交给每天第一次巡查。
+      await pruneIfDue()
       await adapters.market.waitReady()
       await tick()
     })().catch((error: unknown) => { logError('boot-tick', error) })

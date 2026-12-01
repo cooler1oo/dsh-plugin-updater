@@ -67,6 +67,8 @@ export interface HistoryAdapter {
   load(): Promise<HistoryEntry[]>
   /** 追加一条并落盘，返回新的完整列表。 */
   append(entry: HistoryEntry): Promise<HistoryEntry[]>
+  /** 整份写回：保留期清理与"已回退"标记需要改旧记录。 */
+  replace(entries: HistoryEntry[]): Promise<void>
 }
 
 /** 四类适配器的集合。 */
@@ -118,6 +120,7 @@ function createHistoryAdapter(): HistoryAdapter {
   return {
     load: () => store.load(),
     append: (entry) => appendEntry(store, entry),
+    replace: async (entries) => { await store.save(entries) },
   }
 }
 
