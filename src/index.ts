@@ -264,13 +264,17 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         ...host,
         // 续跑时的更新走同一条路径：市场失败仍有 pnpm 直装兜底。
         runUpdate: async (name: string) => {
+          // 启动瞬间快照还是空的，先拉一次再更新，否则会被当成「不在可更新列表」。
+          if (!state.snapshot.items.some((item) => item.name === name)) {
+            state.setSnapshot(await detect(market))
+          }
           const result = await runUpdate(name)
           return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
         },
       }
       const settled = await resume(restartStore, actions)
       if (settled === null) {
-        logInfo(`重启后更新完成：${saved.packageName}@${saved.target}`)
+        logInfo(`重启后更新完成并已重新启用：${saved.packageName}@${saved.target}（下次启动 DSH 时加载）`)
         return
       }
       logInfo(`重启后更新 ${saved.packageName}@${saved.target}：${settled.phase}${settled.failure === undefined ? '' : ` ${settled.failure.message}`}`)
