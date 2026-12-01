@@ -9,6 +9,8 @@ export interface StatusResponse {
   history: HistoryEntry[]
   /** 已排进市场队列、还没落地的更新；没有时为 null。 */
   pending?: { name: string; operationId: string; note: string; since: string } | null
+  /** 必须重启 DSH 才能继续的更新；没有时为 null。 */
+  restart?: { name: string; target: string; attempts: number } | null
 }
 
 /** 请求 JSON。 */

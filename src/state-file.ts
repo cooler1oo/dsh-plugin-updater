@@ -100,6 +100,37 @@ export function clearPendingUpdate(): void {
   try { rmSync(pendingPath()) } catch { /* 不存在就当作已清空 */ }
 }
 
+/** 重启后待继续的更新（读自 restart-state.json）。 */
+export interface RestartPending {
+  /** 插件名。 */
+  name: string
+  /** 目标版本。 */
+  target: string
+  /** 已尝试次数。 */
+  attempts: number
+}
+
+/**
+ * 读取"必须重启才能完成"的更新登记。
+ *
+ * 只在阶段为 pending 时有意义：其余阶段要么已经完成，要么已经失败。
+ * @returns 待继续的更新；没有时返回 null。
+ */
+export function readRestartPending(): RestartPending | null {
+  try {
+    const raw = readFileSync(join(ensureDir(), 'restart-state.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { phase?: unknown; packageName?: unknown; target?: unknown; attempts?: unknown } | null
+    if (parsed === null || parsed.phase !== 'pending' || typeof parsed.packageName !== 'string') return null
+    return {
+      name: parsed.packageName,
+      target: typeof parsed.target === 'string' ? parsed.target : '',
+      attempts: typeof parsed.attempts === 'number' ? parsed.attempts : 0,
+    }
+  } catch {
+    return null
+  }
+}
+
 /** 磁盘实现：更新历史。 */
 export function createHistoryStore(filename = 'history.json'): HistoryStore {
   const path = (): string => join(ensureDir(), filename)

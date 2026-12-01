@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
-import { readPending } from './state-file.ts'
+import { readPending, readRestartPending } from './state-file.ts'
 
 /**
  * 路由前缀。
@@ -135,7 +135,10 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', () => ({ snapshot: state.snapshot, config: state.config, history: state.history, pending: readPending(), build: BUILD_STAMP }))
+  get('status', () => ({
+    snapshot: state.snapshot, config: state.config, history: state.history,
+    pending: readPending(), restart: readRestartPending(), build: BUILD_STAMP,
+  }))
   post('refresh', async () => ({ snapshot: await deps.refresh() }))
   post('update', async body => {
     const name = typeof body.name === 'string' ? body.name : ''

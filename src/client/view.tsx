@@ -26,6 +26,7 @@ export function UpdaterPanel(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [news, setNews] = useState<{ date: string; content: string } | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
+  const [restart, setRestart] = useState<{ name: string; target: string } | null>(null)
   const [logs, setLogs] = useState<string[]>([])
 
   const load = useCallback(async (): Promise<void> => {
@@ -35,6 +36,7 @@ export function UpdaterPanel(): JSX.Element {
       setConfig(data.config)
       setHistory(data.history ?? [])
       setPending(data.pending ?? null)
+      setRestart(data.restart ?? null)
       setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -126,6 +128,17 @@ export function UpdaterPanel(): JSX.Element {
             onClick={() => { setTab(key) }}>{label}</button>
         ))}
       </div>
+
+      {restart !== null ? (
+        <div className="upd-card" style={{ marginBottom: 14, borderColor: '#4a2a1b' }}>
+          <div className="upd-label">需要重启 DSH 才能继续</div>
+          <div className="upd-name" style={{ marginTop: 6 }}>{restart.name} → {restart.target}</div>
+          <div className="upd-label" style={{ marginTop: 6 }}>
+            这个插件正被运行中的会话占用，替换文件必须先结束 DSH。请关闭 DSH 再重新打开，
+            更新台会在下次启动时自动接着做完剩下的步骤。
+          </div>
+        </div>
+      ) : null}
 
       {pending !== null ? (
         <div className="upd-card" style={{ marginBottom: 14 }}>
