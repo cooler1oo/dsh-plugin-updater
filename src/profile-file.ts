@@ -63,3 +63,78 @@ export function workspaceFile(): ConfigFile | null {
     write: (fileContent: string) => { writeFileSync(path, fileContent, 'utf8') },
   }
 }
+
+/** profile 的 package.json 路径；找不到 profile 目录时返回 null。 */
+function profilePackageJson(): string | null {
+  const dir = profileDir()
+  return dir === null ? null : join(dir, 'package.json')
+}
+
+/** 读出 `dsh.profile.bundles`；读不到时返回 null。 */
+export function readBundles(): string[] | null {
+  const path = profilePackageJson()
+  if (path === null) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      dsh?: { profile?: { bundles?: unknown } }
+    }
+    const bundles = parsed.dsh?.profile?.bundles
+    if (!Array.isArray(bundles)) return null
+    return bundles.filter((item): item is string => typeof item === 'string')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 把 expected 里缺失的条目按原位置补进 current。
+ *
+ * 每个缺失项插在期望列表里它前一个（也已存在于当前列表的）插件之后，
+ * 这样既补回了条目，也保住了原本的加载顺序。
+ * @param current - 当前的 bundles。
+ * @param expected - 更新前的 bundles 快照。
+ * @returns 补全后的新数组；没有缺失时内容与 current 相同。
+ */
+export function mergeBundles(current: string[], expected: string[]): string[] {
+  const next = [...current]
+  for (let i = 0; i < expected.length; i++) {
+    const name = expected[i]
+    if (name === undefined || next.includes(name)) continue
+    let at = 0
+    for (let j = i - 1; j >= 0; j--) {
+      const prev = expected[j]
+      const found = prev === undefined ? -1 : next.indexOf(prev)
+      if (found >= 0) { at = found + 1; break }
+    }
+    next.splice(at, 0, name)
+  }
+  return next
+}
+
+/**
+ * 补回被摘掉的 bundles。
+ *
+ * 市场更新失败后会还原 package.json，却不还原它自己摘掉的 bundles，插件因此
+ * 从"启用"变成"停用"（实测三条更新失败后三个插件全部消失）。只补缺失项，
+ * 用户在此期间手动停用别的插件不受影响。
+ * @param expected - 更新前的 bundles 快照。
+ * @returns 是否真的写过文件。
+ */
+export function restoreBundles(expected: string[]): boolean {
+  const path = profilePackageJson()
+  const current = readBundles()
+  if (path === null || current === null) return false
+  const merged = mergeBundles(current, expected)
+  if (merged.length === current.length) return false
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      dsh?: { profile?: { bundles?: unknown } }
+    }
+    if (parsed.dsh?.profile === undefined) return false
+    parsed.dsh.profile.bundles = merged
+    writeFileSync(path, JSON.stringify(parsed, null, 2) + '\n', 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}

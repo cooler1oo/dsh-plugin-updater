@@ -68,6 +68,9 @@ export function parseNotifications(payload: unknown): Snapshot {
   const items: UpdateItem[] = []
   for (const [name, raw] of entries) {
     if (raw === null || typeof raw !== 'object') continue
+    // link 安装（源码目录直连）的插件由开发者自己管版本；市场去"更新"它只会把
+    // 已装的新版本降回旧版（实测 ponytail 5.3.3-dsh.8 → 5.3.3-dsh.6）。
+    if (str(raw.kind) === 'linked') continue
     const target = targetOf(raw)
     if (target === null) continue
     const installed = str(raw.current) ?? str(raw.version) ?? ''

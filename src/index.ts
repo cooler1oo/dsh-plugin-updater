@@ -7,14 +7,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeConfig } from './config.ts'
 import { UpdaterState } from './state.ts'
+import type { UpdateOutcome } from './updater.ts'
 import type { UpdaterConfig } from './types.ts'
+import { directUpdate } from './pnpm-update.ts'
 import { mountRoutes } from './routes.ts'
 import { detect } from './detector.ts'
 import { baseUrl, createMarketClient, createUpdateApi, setMarketPort } from './market.ts'
 import { updateOne, needsRestart, isRetryable } from './updater.ts'
 import { appendEntry, createMemoryStore } from './history.ts'
 import { createHistoryStore, createStateStore, readPending, writePending, clearPendingUpdate } from './state-file.ts'
-import { workspaceFile, profileDirs } from './profile-file.ts'
+import { workspaceFile, profileDirs, readBundles, restoreBundles } from './profile-file.ts'
 import { applyExemption } from './exemption.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
@@ -89,6 +91,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       }
     }
 
+    // 市场更新失败后会还原 package.json，却不还原它自己摘掉的 bundles：插件会
+    // 因此从"启用"变成"停用"。先留一份快照，失败后补回去。
+    const bundlesBefore = readBundles()
     const outcome = await updateOne(updateApi, item)
 
     // 市场把这次更新挂进 drain 队列等会话让出：这不是失败，也不能算完成。
@@ -105,20 +110,43 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       return { ok: true, message: outcome.note ?? '已排队，稍后自动执行', halted: true }
     }
 
-    const entries = await appendEntry(historyStore, { ...outcome, trigger: 'manual' })
+    // 市场通道失败时改用 pnpm 直装：市场会把几乎整个 node_modules 重装一遍，
+    // 撞上被运行中进程占用的原生模块就改名失败；直装只动有变化的包。
+    let final: UpdateOutcome = outcome
+    if (outcome.result === 'failed' && item.target !== null) {
+      const direct = await directUpdate(name, item.target)
+      logInfo(`pnpm 直装兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
+      if (direct.ok) {
+        final = {
+          name, from: outcome.from, to: item.target, result: 'succeeded',
+          note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
+          finishedAt: new Date().toISOString(),
+          ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
+        }
+      }
+    }
+
+    const entries = await appendEntry(historyStore, { ...final, trigger: 'manual' })
     state.setHistory(entries)
     await memoryHistory.save(entries)
 
-    if (outcome.result === 'failed' && needsRestart(outcome.failure)) {
+    // 市场失败后会留下"插件被摘掉 bundles"的现场（表现为"停用"）：有用快照就补回去。
+    if (bundlesBefore !== null && restoreBundles(bundlesBefore)) {
+      logInfo(`补回被市场摘掉的 bundles：${name}`)
+    }
+
+    if (final.result === 'succeeded') {
+      return final.note === undefined ? { ok: true } : { ok: true, message: final.note }
+    }
+    if (needsRestart(final.failure)) {
       await restartStore.save({
         phase: 'pending', packageName: name, target: item.target ?? '',
         attempts: 0, updatedAt: new Date().toISOString(),
       })
       return { ok: false, message: '插件被占用，已排入重启后更新队列' }
     }
-    if (outcome.result === 'succeeded') return { ok: true }
     // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
-    return { ok: false, message: outcome.failure?.message ?? '更新失败', halted: isRetryable(outcome.failure) }
+    return { ok: false, message: final.failure?.message ?? '更新失败', halted: isRetryable(final.failure) }
   }
 
   /**
@@ -264,7 +292,15 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         const snapshot = await detect(market)
         state.setSnapshot(snapshot)
         if (!state.config.autoUpdate) return
+        // 同一目标版本上永久失败过的，不再每轮重试：Windows 下 pnpm 替换被占用的
+        // 插件目录前会先清空目标目录，重试一次就多一次把插件弄坏的机会。
+        const dead = new Set(
+          state.history
+            .filter(entry => entry.result === 'failed' && !isRetryable(entry.failure))
+            .map(entry => `${entry.name}@${entry.to}`),
+        )
         for (const item of snapshot.items) {
+          if (item.target !== null && dead.has(`${item.name}@${item.target}`)) continue
           try {
             const result = await runUpdate(item.name)
             // 排队或被市场拒绝：本轮到此为止，继续点只会白记失败。
