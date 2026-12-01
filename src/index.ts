@@ -14,7 +14,7 @@ import { baseUrl, createMarketClient, createUpdateApi, setMarketPort } from './m
 import { updateOne, needsRestart } from './updater.ts'
 import { appendEntry, createMemoryStore } from './history.ts'
 import { createHistoryStore, createStateStore } from './state-file.ts'
-import { workspaceFile } from './profile-file.ts'
+import { workspaceFile, profileDirs } from './profile-file.ts'
 import { applyExemption } from './exemption.ts'
 import { collectNotes, generateWithRetry, backfillPending, formatDate, successesOn } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
@@ -52,9 +52,16 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     const item = state.snapshot.items.find(i => i.name === name)
     if (item === undefined) return { ok: false, message: '该插件不在可更新列表中' }
 
-    if (item.held) {
+    // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
+    // 以 UPDATE_REJECTED 拒绝；失败原因要落日志，不能再静默吞掉。
+    if (item.held && item.target !== null) {
       const file = workspaceFile()
-      if (file !== null && item.target !== null) applyExemption(file, name, item.target)
+      if (file === null) {
+        logInfo(`豁免跳过 ${name}@${item.target}：找不到 pnpm-workspace.yaml（候选 ${profileDirs().join(' | ')}）`)
+      } else {
+        const merged = applyExemption(file, name, item.target)
+        logInfo(`豁免 ${name}@${item.target}：changed=${String(merged.changed)}${merged.reason === undefined ? '' : ` reason=${merged.reason}`}`)
+      }
     }
 
     const outcome = await updateOne(updateApi, item)
