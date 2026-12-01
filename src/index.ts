@@ -30,6 +30,14 @@ export const name = 'dsh-plugin-updater'
 /** 依赖的宿主服务。 */
 export const inject = ['webServer']
 
+/**
+ * 排队登记的存活上限。
+ *
+ * 市场把更新挂进队列后，等会话让出就会执行；但如果中途 DSH 重启过，
+ * 那条操作记录随旧进程一起消失，登记会永远卡住后续更新。
+ */
+const STALE_PENDING_MS = 6 * 60 * 60 * 1000
+
 export { DEFAULT_CONFIG, normalizeConfig } from './config.ts'
 
 /** 对外再导出活动时段判定，便于测试与排查。 */
@@ -58,9 +66,15 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     if (item === undefined) return { ok: false, message: '该插件不在可更新列表中' }
 
     // 上一轮触发后市场还在排队：再点也是被拒，直接告诉用户等它。
+    // 但如果这条登记已经很旧（市场进程重启过、操作早就没了），就不再拦着。
     const queued = readPending()
     if (queued !== null) {
-      return { ok: false, message: `${queued.name} 仍在排队（${queued.note}），等它完成后再更新其它插件`, halted: true }
+      const ageMs = Date.now() - Date.parse(queued.since)
+      if (!Number.isFinite(ageMs) || ageMs < STALE_PENDING_MS) {
+        return { ok: false, message: `${queued.name} 仍在排队（${queued.note}），等它完成后再更新其它插件`, halted: true }
+      }
+      logInfo(`排队登记已过期，丢弃：${queued.name}（${queued.since}）`)
+      clearPendingUpdate()
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
