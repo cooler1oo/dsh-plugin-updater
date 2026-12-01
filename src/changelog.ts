@@ -35,9 +35,6 @@ export interface ChangelogClient {
 /** 单条提交里 message 的最大长度，避免把超长正文塞进提示词。 */
 const MAX_MESSAGE = 300
 
-/** 最多取多少条提交，控制提示词体积。 */
-const MAX_COMMITS = 12
-
 /**
  * 解析 changelog 响应。
  * @param payload - 接口原始响应。
@@ -53,7 +50,7 @@ export function parseChangelog(payload: unknown): ChangelogResult {
   if (!Array.isArray(rawItems)) return { kind, commits: [] }
 
   const commits: CommitNote[] = []
-  for (const item of rawItems.slice(0, MAX_COMMITS)) {
+  for (const item of rawItems) {
     const record = item as { sha?: unknown; message?: unknown; date?: unknown } | null
     if (record === null || typeof record !== 'object') continue
     const sha = typeof record.sha === 'string' ? record.sha.slice(0, 8) : ''

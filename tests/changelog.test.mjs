@@ -32,9 +32,9 @@ test('超长 message 被截断', () => {
   assert.equal(result.commits[0].message.length, 300)
 })
 
-test('最多取 12 条', () => {
+test('不按条数截断，接口给几条就返回几条', () => {
   const items = Array.from({ length: 30 }, (_, i) => ({ sha: 's' + i, message: 'm' + i }))
-  assert.equal(parseChangelog({ commits: { items } }).commits.length, 12)
+  assert.equal(parseChangelog({ commits: { items } }).commits.length, 30)
 })
 
 test('describeChangelog 把说明压成每行一条', () => {
