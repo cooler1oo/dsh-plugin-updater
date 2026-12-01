@@ -83,6 +83,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       if (outcome.operationId !== undefined) {
         writePending({
           name, operationId: outcome.operationId,
+          from: outcome.from, to: outcome.to,
           note: outcome.note ?? '', since: new Date().toISOString(),
         })
       }
@@ -218,7 +219,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         const opState = op.state ?? 'unknown'
         if (opState === 'succeeded' || opState === 'failed' || opState === 'cancelled' || opState === 'rolled-back') {
           const entries = await appendEntry(historyStore, {
-            name: pending.name, from: '', to: op.installedVersion ?? '',
+            name: pending.name, from: pending.from, to: op.installedVersion ?? pending.to,
             result: opState === 'succeeded' ? 'succeeded' : 'failed',
             ...(opState === 'succeeded' ? {} : { failure: { code: `QUEUED_${opState.toUpperCase()}`, message: `排队更新最终${opState}` } }),
             finishedAt: new Date().toISOString(), trigger: 'auto' as const,
@@ -244,6 +245,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     const tick = async (): Promise<void> => {
       try {
         if (!inActiveWindow(state.config.activeWindow)) return
+        // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
+        await settlePending()
         const snapshot = await detect(market)
         state.setSnapshot(snapshot)
         if (!state.config.autoUpdate) return

@@ -52,6 +52,10 @@ export interface PendingUpdate {
   name: string
   /** 市场操作 id。 */
   operationId: string
+  /** 排队前的已装版本，收尾时写进历史。 */
+  from: string
+  /** 目标版本，收尾时写进历史。 */
+  to: string
   /** 给人看的排队说明。 */
   note: string
   /** 登记时间（ISO 字符串）。 */
@@ -70,7 +74,13 @@ export function readPending(): PendingUpdate | null {
     if (parsed === null || typeof parsed !== 'object') return null
     const p = parsed as Partial<PendingUpdate>
     if (typeof p.name !== 'string' || typeof p.operationId !== 'string') return null
-    return { name: p.name, operationId: p.operationId, note: typeof p.note === 'string' ? p.note : '', since: typeof p.since === 'string' ? p.since : '' }
+    return {
+      name: p.name, operationId: p.operationId,
+      from: typeof p.from === 'string' ? p.from : '',
+      to: typeof p.to === 'string' ? p.to : '',
+      note: typeof p.note === 'string' ? p.note : '',
+      since: typeof p.since === 'string' ? p.since : '',
+    }
   } catch {
     return null
   }
