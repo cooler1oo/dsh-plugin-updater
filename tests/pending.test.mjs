@@ -72,6 +72,36 @@ test('旧的排队文件能读入并映射成统一形状', async () => {
   assert.equal(onDisk.name, undefined)
 })
 
+test('旧排队文件缺 operationId：当作没有待办', async () => {
+  await reset()
+  writeFileSync(join(dir, PENDING_FILE), JSON.stringify({
+    name: 'dsh-context', from: '0.88.0', to: '0.90.0', since,
+  }), 'utf8')
+  assert.equal(await pendingStore.load(), null)
+})
+
+test('source 与文件不匹配：当作没有待办', async () => {
+  await reset()
+  const restartShaped = { phase: 'pending', packageName: 'pkg', target: '2.0.0', source: 'restart', since, attempts: 0, updatedAt: since }
+  writeFileSync(join(dir, PENDING_FILE), JSON.stringify(restartShaped), 'utf8')
+  assert.equal(await pendingStore.load(), null)
+
+  const drainShaped = { ...restartShaped, source: 'drain' }
+  writeFileSync(join(dir, RESTART_FILE), JSON.stringify(drainShaped), 'utf8')
+  assert.equal(await restartStore.load(), null)
+})
+
+test('统一形状缺 since 或 updatedAt：当作没有待办，不用空串顶替', async () => {
+  await reset()
+  const base = { phase: 'pending', packageName: 'pkg', target: '2.0.0', source: 'restart', since, attempts: 0, updatedAt: since }
+  for (const missing of ['since', 'updatedAt']) {
+    const broken = { ...base }
+    delete broken[missing]
+    writeFileSync(join(dir, RESTART_FILE), JSON.stringify(broken), 'utf8')
+    assert.equal(await restartStore.load(), null, missing)
+  }
+})
+
 test('旧的重启文件照旧能读', async () => {
   await reset()
   const legacy = {

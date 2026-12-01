@@ -127,8 +127,12 @@ test('drain 判定矩阵由探针驱动：版本、终态、超时、等待', ()
   assert.equal(failed.kind === 'failed' ? failed.code : '', 'QUEUED_FAILED')
   assert.equal(judge({ operationState: () => 'cancelled' }).kind, 'failed')
   assert.equal(judge({ operationState: () => 'rolled-back' }).code, 'QUEUED_ROLLED-BACK')
-  // 操作查不到：随旧进程消失，放弃。
+  // 操作查不到（404）：随旧进程消失，放弃。
   assert.equal(judge({ operationState: () => null }).code, 'PENDING_LOST')
+  // 市场答不上来（超时、5xx、网络异常）：不是"操作没了"，继续等，不丢登记。
+  assert.deepEqual(judge({ operationState: () => 'unknown' }), { kind: 'wait', reason: '市场还没执行完这次排队' })
+  // 答不上来也不能永远等：原有超时兜底照样生效。
+  assert.equal(judge({ operationState: () => 'unknown' }, { now: Date.parse(SINCE) + 60000 }).code, 'PENDING_TIMEOUT')
   // 还在跑：没超时就等，超时（或时间戳损坏）就放弃。
   assert.deepEqual(judge(), { kind: 'wait', reason: '市场还没执行完这次排队' })
   assert.equal(judge({}, { now: Date.parse(SINCE) + 60000 }).code, 'PENDING_TIMEOUT')

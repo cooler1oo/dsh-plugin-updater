@@ -109,6 +109,29 @@ export async function settleDeferred(
 }
 
 /**
+ * 排队登记的判定：先问市场两问（已装版本、操作状态），再交给统一判定。
+ *
+ * 守卫与收尾共用这一处：两边拼法一样，改一处漏一处就会一边等一边判丢失。
+ * @param market - 市场适配器（只要两问）。
+ * @param pending - 落盘的排队登记。
+ * @param now - 当前时间（毫秒）；过期判定用它。
+ * @returns 继续、等待、已成功或已失败。
+ */
+export async function drainDecision(
+  market: Pick<Adapters['market'], 'installedVersions' | 'operationState'>,
+  pending: DeferredState,
+  now: number = Date.now(),
+): Promise<Verdict> {
+  const installed = (await market.installedVersions())?.[pending.packageName] ?? null
+  const op = await market.operationState(pending.operationId ?? '')
+  return verdict(
+    pending,
+    drainProbe(typeof installed === 'string' ? installed : null, op === null ? null : op.state),
+    { now, staleMs: STALE_PENDING_MS },
+  )
+}
+
+/**
  * 市场失败后可能把插件连依赖行和 node_modules 一起删掉：实测 dsh-connect-workbuddy
  * 在关机时执行排队更新，失败后依赖、bundles、目录全没了，市场只留一条 broken 记录。
  * 这里按原版本用 pnpm 装回去（pnpm add 会同时写回依赖行）。
@@ -154,13 +177,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     const queued = await deferred.drain()
     if (queued !== null) {
       // 登记里存的是市场操作 id：问市场这条操作还在不在、版本有没有装上。
-      const installed = (await market.installedVersions())?.[queued.packageName] ?? null
-      const op = await market.operationState(queued.operationId ?? '')
-      const decision = verdict(
-        queued,
-        drainProbe(typeof installed === 'string' ? installed : null, op === null ? null : op.state),
-        { now: Date.now(), staleMs: STALE_PENDING_MS },
-      )
+      const decision = await drainDecision(market, queued)
       if (decision.kind === 'wait' || decision.kind === 'continue') {
         const message = `${queued.packageName} 仍在排队（${queued.note ?? ''}），等它完成后再更新其它插件`
         const outcome: UpdateOutcome = {
@@ -169,8 +186,12 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         }
         return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, halted: true, message }
       }
-      log(`排队登记已过期或已结束（${decision.kind}），丢弃：${queued.packageName}（${queued.since}）`)
+      // 判定已经落地：守卫直接 drop 会让这条更新永久没有记录（收尾要等下一轮巡查），
+      // 所以按 index 收尾同样的语义先补记忆与失败补装，再放行本轮。
+      if (decision.kind === 'failed') await repairRemoved({ profile, pnpm }, queued.packageName, queued.from ?? '', log)
+      state.setHistory(await settleDeferred(history, queued, decision))
       await deferred.drop()
+      log(`排队更新收尾（守卫）：${queued.packageName} ${decision.kind}`)
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会
@@ -206,10 +227,16 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     // 记下操作 id，等下一个插件启动时再去看它到底有没有装成。
     if (outcome.result === 'deferred') {
       if (outcome.operationId !== undefined) {
-        await deferred.register({
-          name, target: outcome.to, source: 'drain',
-          operationId: outcome.operationId, from: outcome.from, note: outcome.note ?? '',
-        })
+        try {
+          await deferred.register({
+            name, target: outcome.to, source: 'drain',
+            operationId: outcome.operationId, from: outcome.from, note: outcome.note ?? '',
+          })
+        } catch (error) {
+          // 市场已经把操作排进队列，落盘失败只损失"重启后收尾"；抛穿会让本轮历史也不写。
+          // save 本身仍然要抛：重启协调器需要知道落盘失败。
+          log(`排队登记落盘失败：${name}@${outcome.to}（${error instanceof Error ? error.message : String(error)}）`)
+        }
       }
       log(`排队 ${name}：${outcome.note ?? ''}`)
       return {

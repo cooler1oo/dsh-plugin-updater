@@ -205,12 +205,21 @@ export async function waitForMarketReady(timeoutMs = 60000): Promise<boolean> {
   return false
 }
 
-/** 查询一个市场操作的状态；操作不存在（宿主重启过）时返回 null。 */
+/**
+ * 查询一个市场操作的状态。
+ *
+ * 两种"查不到"必须分开：404 表示这条操作确实不存在（宿主重启过），返回 null，
+ * 收尾判定按丢失处理；其它非 2xx、网络异常与 10s 超时只说明市场暂时答不上来，
+ * 返回 { state: 'unknown' }，让判定走等待分支（超时兜底仍在）。
+ * @param operationId - 市场操作 id。
+ * @returns 操作状态；操作确实不存在（404）时 null。
+ */
 export async function fetchOperationState(operationId: string): Promise<{ state: string; installedVersion?: string } | null> {
   try {
     const url = `${baseUrl()}/dsh-market/api/v1/operations?operationId=${encodeURIComponent(operationId)}`
     const res = await fetchWithTimeout(url, {}, 10000)
-    if (!res.ok) return null
+    if (res.status === 404) return null
+    if (!res.ok) return { state: 'unknown' }
     const body = await res.json() as { operation?: { state?: unknown; installedVersion?: unknown } }
     const op = body.operation ?? {}
     return {
@@ -218,7 +227,7 @@ export async function fetchOperationState(operationId: string): Promise<{ state:
       ...(typeof op.installedVersion === 'string' ? { installedVersion: op.installedVersion } : {}),
     }
   } catch {
-    return null
+    return { state: 'unknown' }
   }
 }
 

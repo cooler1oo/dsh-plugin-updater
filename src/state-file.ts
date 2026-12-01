@@ -6,8 +6,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import type { DeferredState, DeferredStore, Phase } from './deferred.ts'
-import { register } from './deferred.ts'
+import type { DeferredSource, DeferredState, DeferredStore, Phase } from './deferred.ts'
+import { register, TRANSITIONS } from './deferred.ts'
 import type { HistoryEntry, HistoryStore } from './history.ts'
 import { statusOf } from './updater.ts'
 
@@ -33,9 +33,6 @@ export const PENDING_FILE = 'pending-update.json'
 /** 重启待办的文件名。 */
 export const RESTART_FILE = 'restart-state.json'
 
-/** 合法的阶段集合；磁盘上的阶段不在这里就当作没有待办。 */
-const PHASES: readonly Phase[] = ['idle', 'pending', 'stopping', 'relaunching', 'updating', 'reenabling', 'converged', 'failed']
-
 /** 取非空字符串，其它一律 undefined。 */
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
@@ -47,9 +44,10 @@ function text(value: unknown): string | undefined {
  * 兼容只存在读取侧：旧排队文件（name/to/operationId 那套字段）在这里映射成统一
  * 形状，写回自然是新形状。缺字段、阶段非法、两套字段都对不上时返回 null。
  * @param raw - JSON.parse 的结果。
+ * @param expected - 这份文件该装的来源；对不上就当作没有待办。
  * @returns 统一待办；不可用时 null。
  */
-function decode(raw: unknown): DeferredState | null {
+function decode(raw: unknown, expected: DeferredSource): DeferredState | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const parsed = raw as Record<string, unknown>
   const name = text(parsed.name)
@@ -57,19 +55,25 @@ function decode(raw: unknown): DeferredState | null {
   // 旧排队文件：没有统一形状的 packageName，只有 name/to 这一套。
   if (parsed.packageName === undefined && name !== undefined && to !== undefined) {
     const operationId = text(parsed.operationId)
+    // 旧 readPending 就要求 operationId：缺了它收尾时无从查操作，当作没有待办。
+    if (expected !== 'drain' || operationId === undefined) return null
     const from = text(parsed.from)
     return {
       ...register({ name, target: to, source: 'drain', since: text(parsed.since), note: text(parsed.note) }),
-      ...(operationId === undefined ? {} : { operationId }),
+      operationId,
       ...(from === undefined ? {} : { from }),
     }
   }
   const phase = parsed.phase as Phase
-  if (!PHASES.includes(phase)) return null
+  // 键集合就是全部合法阶段，不再手抄一份。
+  if (typeof parsed.phase !== 'string' || !Object.hasOwn(TRANSITIONS, phase)) return null
   const packageName = text(parsed.packageName)
   const target = text(parsed.target)
   if (packageName === undefined || target === undefined) return null
-  if (parsed.source !== 'drain' && parsed.source !== 'restart') return null
+  // 文件名就是来源：两个待办文件各收各的，串了就当作没有待办。
+  if (parsed.source !== expected) return null
+  // since/updatedAt 缺失时不能用空串顶替：空串会被判成"早就超时"。
+  if (typeof parsed.since !== 'string' || typeof parsed.updatedAt !== 'string') return null
   const note = text(parsed.note)
   const bootBefore = text(parsed.bootBefore)
   const operationId = text(parsed.operationId)
@@ -82,10 +86,10 @@ function decode(raw: unknown): DeferredState | null {
     phase,
     packageName,
     target,
-    source: parsed.source,
-    since: typeof parsed.since === 'string' ? parsed.since : '',
+    source: expected,
+    since: parsed.since,
     attempts: typeof parsed.attempts === 'number' && Number.isFinite(parsed.attempts) ? parsed.attempts : 0,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+    updatedAt: parsed.updatedAt,
     ...(note === undefined ? {} : { note }),
     ...(bootBefore === undefined ? {} : { bootBefore }),
     ...(failure === undefined ? {} : { failure }),
@@ -101,10 +105,11 @@ function decode(raw: unknown): DeferredState | null {
  */
 export function createDeferredStore(filename: string): DeferredStore {
   const path = (): string => join(ensureDir(), filename)
+  const expected: DeferredSource = filename === RESTART_FILE ? 'restart' : 'drain'
   return {
     async load(): Promise<DeferredState | null> {
       try {
-        return decode(JSON.parse(readFileSync(path(), 'utf8')))
+        return decode(JSON.parse(readFileSync(path(), 'utf8')), expected)
       } catch {
         return null
       }

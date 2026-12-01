@@ -61,7 +61,10 @@ export interface DeferredState {
 export interface DeferredProbe {
   /** 市场里该插件当前的已装版本；查不到为 null。 */
   installedVersion(): string | null
-  /** 市场里这条操作的状态；操作已不存在为 null。 */
+  /**
+   * 市场里这条操作的状态。
+   * 操作已不存在（404）为 null；市场暂时答不上来（5xx、网络异常、超时）为 'unknown'。
+   */
   operationState(): string | null
   /** 当前进程的启动标识。 */
   bootId(): string
@@ -84,8 +87,8 @@ export type Verdict =
   | { kind: 'succeeded'; to: string }
   | { kind: 'failed'; code: string; message: string }
 
-/** 阶段迁移表：当前阶段 → 允许的下一阶段。 */
-const TRANSITIONS: Record<Phase, readonly Phase[]> = {
+/** 阶段迁移表：当前阶段 → 允许的下一阶段；键集合就是全部合法阶段。 */
+export const TRANSITIONS: Record<Phase, readonly Phase[]> = {
   idle: ['pending'],
   pending: ['stopping', 'failed', 'idle'],
   stopping: ['relaunching', 'failed'],
@@ -228,6 +231,9 @@ export function verdict(state: DeferredState, probe: DeferredProbe, policy: Defe
 /**
  * 排队登记的探针：市场两问由调用方先查好。
  * drain 不跨进程，启动标识与会话不是它会问的事。
+ * @param installed - 市场里该插件当前的已装版本；查不到为 null。
+ * @param opState - 市场里这条操作的状态；操作不存在为 null，答不上来为 'unknown'。
+ * @returns 只回答市场两问的探针。
  */
 export function drainProbe(installed: string | null, opState: string | null): DeferredProbe {
   return {
@@ -241,6 +247,9 @@ export function drainProbe(installed: string | null, opState: string | null): De
 /**
  * 重启登记的探针：启动标识与会话由协调器先取好。
  * restart 不是市场操作，市场两问不是它会问的事。
+ * @param boot - 当前进程的启动标识。
+ * @param activeSessions - 是否有会话正在运行。
+ * @returns 只回答本机两问的探针。
  */
 export function restartProbe(boot: string, activeSessions: boolean): DeferredProbe {
   return {
