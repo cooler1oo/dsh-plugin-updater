@@ -23,6 +23,9 @@ import { createChangelogClient, describeChangelog } from './changelog.ts'
 import { writeBroadcast, readBroadcast, broadcastExists, listPendingDates, markPending, clearPending } from './broadcast-file.ts'
 import { reachedBroadcastTime } from './clock.ts'
 import { createLlmClient, findLlmService } from './llm.ts'
+import { resume, schedule } from './restart-machine.ts'
+import type { MachineActions } from './restart-machine.ts'
+import { createHostActions } from './host-actions.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
@@ -130,19 +133,19 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     state.setHistory(entries)
     await memoryHistory.save(entries)
 
+    // 需要重启才能继续的插件必须保持"停用"：占着文件的正是它自己，重新启用
+    // 等于把文件又锁上，重启后照样改不了名。
+    const pendingRestart = final.result === 'failed' && needsRestart(final.failure)
     // 市场失败后会留下"插件被摘掉 bundles"的现场（表现为"停用"）：有用快照就补回去。
-    if (bundlesBefore !== null && restoreBundles(bundlesBefore)) {
+    if (bundlesBefore !== null && restoreBundles(bundlesBefore, pendingRestart ? name : undefined)) {
       logInfo(`补回被市场摘掉的 bundles：${name}`)
     }
 
     if (final.result === 'succeeded') {
       return final.note === undefined ? { ok: true } : { ok: true, message: final.note }
     }
-    if (needsRestart(final.failure)) {
-      await restartStore.save({
-        phase: 'pending', packageName: name, target: item.target ?? '',
-        attempts: 0, updatedAt: new Date().toISOString(),
-      })
+    if (pendingRestart) {
+      await schedule(restartStore, name, item.target ?? '')
       return { ok: false, message: '插件被占用，已排入重启后更新队列' }
     }
     // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
@@ -240,6 +243,41 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     return () => { dispose() }
     }, 'dsh-plugin-updater: routes')
   })
+
+  ctx.effect(() => {
+    /**
+     * 续做上一次没能在当场完成的更新。
+     *
+     * 被"文件正被占用"挡下时，市场只能先停用插件、等重启后文件解锁。重启后
+     * 没有别的东西会接着做这件事，所以这里在每次启动时读一下待办并走完剩下的
+     * 步骤：停宿主 → 拉起 → 更新 → 重新启用。
+     */
+    const resumeLastRestart = async (): Promise<void> => {
+      const saved = await restartStore.load()
+      if (saved === null) return
+      if (!state.config.allowRestart) {
+        logInfo(`重启后更新待办（${saved.packageName}@${saved.target}）：配置禁止自动重启，等你手动重启`)
+        return
+      }
+      const host = createHostActions()
+      const actions: MachineActions = {
+        ...host,
+        // 续跑时的更新走同一条路径：市场失败仍有 pnpm 直装兜底。
+        runUpdate: async (name: string) => {
+          const result = await runUpdate(name)
+          return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
+        },
+      }
+      const settled = await resume(restartStore, actions)
+      if (settled === null) {
+        logInfo(`重启后更新完成：${saved.packageName}@${saved.target}`)
+        return
+      }
+      logInfo(`重启后更新 ${saved.packageName}@${saved.target}：${settled.phase}${settled.failure === undefined ? '' : ` ${settled.failure.message}`}`)
+    }
+    void resumeLastRestart().catch((error: unknown) => { logError('restart-resume', error) })
+    return () => undefined
+  }, 'dsh-plugin-updater: restart-resume')
 
   ctx.effect(() => {
     /**

@@ -93,13 +93,14 @@ export function readBundles(): string[] | null {
  * 这样既补回了条目，也保住了原本的加载顺序。
  * @param current - 当前的 bundles。
  * @param expected - 更新前的 bundles 快照。
+ * @param skip - 故意不补回的插件（正等重启解锁的那个）。
  * @returns 补全后的新数组；没有缺失时内容与 current 相同。
  */
-export function mergeBundles(current: string[], expected: string[]): string[] {
+export function mergeBundles(current: string[], expected: string[], skip?: string): string[] {
   const next = [...current]
   for (let i = 0; i < expected.length; i++) {
     const name = expected[i]
-    if (name === undefined || next.includes(name)) continue
+    if (name === skip || name === undefined || next.includes(name)) continue
     let at = 0
     for (let j = i - 1; j >= 0; j--) {
       const prev = expected[j]
@@ -118,13 +119,14 @@ export function mergeBundles(current: string[], expected: string[]): string[] {
  * 从"启用"变成"停用"（实测三条更新失败后三个插件全部消失）。只补缺失项，
  * 用户在此期间手动停用别的插件不受影响。
  * @param expected - 更新前的 bundles 快照。
+ * @param skip - 故意不补回的插件（正等重启解锁的那个）。
  * @returns 是否真的写过文件。
  */
-export function restoreBundles(expected: string[]): boolean {
+export function restoreBundles(expected: string[], skip?: string): boolean {
   const path = profilePackageJson()
   const current = readBundles()
   if (path === null || current === null) return false
-  const merged = mergeBundles(current, expected)
+  const merged = mergeBundles(current, expected, skip)
   if (merged.length === current.length) return false
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {

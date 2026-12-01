@@ -14,6 +14,10 @@ test('link 安装的插件不进可更新列表', () => {
   assert.deepEqual(snap.items.map(item => item.name), ['a'])
 })
 
+test('等待重启的插件不重新启用（否则文件又被锁上）', () => {
+  assert.deepEqual(mergeBundles(['a', 'c'], ['a', 'b', 'c'], 'b'), ['a', 'c'])
+})
+
 test('补回被摘掉的 bundle 时保持原位置', () => {
   assert.deepEqual(mergeBundles(['a', 'c'], ['a', 'b', 'c']), ['a', 'b', 'c'])
   assert.deepEqual(mergeBundles(['a', 'c'], ['a', 'c']), ['a', 'c'])
