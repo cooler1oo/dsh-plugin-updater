@@ -10,6 +10,7 @@ import { UpdaterState } from '../lib/test/state.js'
 import { DEFAULT_CONFIG } from '../lib/test/config.js'
 import { createRunUpdate, STALE_PENDING_MS } from '../lib/test/update-flow.js'
 import { createDeferredQueue } from '../lib/test/deferred.js'
+import { createAdapters } from '../lib/test/adapters.js'
 
 const ITEM = { name: 'dsh-pet', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
 
@@ -60,7 +61,10 @@ function setup(overrides = {}) {
       write: (pending) => { box.current = pending },
       clear: () => { box.current = null },
     },
-    restart: { register: async (name, target) => { calls.scheduled.push([name, target]); return null } },
+    restart: {
+      register: overrides.restartRegister
+        ?? (async (name, target) => { calls.scheduled.push([name, target]); return null }),
+    },
   })
   const runUpdate = createRunUpdate({
     state,
@@ -253,31 +257,94 @@ test('永久失败：状态为 permanent，不停整轮', async () => {
   assert.equal(historyEntries[0].status, 'permanent')
 })
 
-test('需重装：NOT_INSTALLED 走 pnpm 重装，成功后历史记为成功', async () => {
-  const reinstalled = []
+test('需重装：NOT_INSTALLED 不调用 pnpm 直装', async () => {
   const { runUpdate, calls, historyEntries } = setup({
     market: { update: async () => outcome('failed', { failure: { code: 'NOT_INSTALLED', message: '插件目录不存在' } }) },
-    pnpm: { reinstall: async (name, target) => { reinstalled.push([name, target]); return { ok: true, detail: 'stub' } } },
-  })
-  const result = await runUpdate('dsh-pet')
-  assert.deepEqual(reinstalled, [['dsh-pet', '1.1.0']])
-  assert.equal(calls.pnpm.length, 0, '重装不该再走普通直装')
-  assert.equal(result.ok, true)
-  assert.match(result.message, /重装/)
-  assert.equal(historyEntries[0].result, 'succeeded')
-})
-
-test('需重装：重装失败记为 reinstall-required，不是永久失败', async () => {
-  const { runUpdate, historyEntries } = setup({
-    market: { update: async () => outcome('failed', { failure: { code: 'NOT_INSTALLED', message: '插件目录不存在' } }) },
-    pnpm: { reinstall: async () => ({ ok: false, detail: 'store 里也没有这个版本' }) },
   })
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, false)
+  assert.equal(calls.pnpm.length, 0, 'NOT_INSTALLED 不该走 pnpm 直装')
   assert.equal(result.status, 'reinstall-required')
-  assert.equal(result.failureCode, 'NOT_INSTALLED')
-  assert.equal(result.needsRestart, false)
   assert.equal(historyEntries[0].status, 'reinstall-required')
+})
+
+test('需重装：outcome 保留 reinstall 分类，不是永久失败', async () => {
+  const { runUpdate } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'NOT_INSTALLED', message: '插件目录不存在' } }) },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.action, 'reinstall')
+  assert.equal(result.status, 'reinstall-required')
+  assert.equal(result.halted, false)
+})
+
+test('createAdapters 装配四类适配器，方法可调用', () => {
+  const adapters = createAdapters()
+  assert.deepEqual(Object.keys(adapters).sort(), ['history', 'market', 'pnpm', 'profile'])
+  for (const method of ['detect', 'update', 'operationState', 'installedVersions', 'waitReady', 'rollback']) {
+    assert.equal(typeof adapters.market[method], 'function', 'market.' + method)
+  }
+  assert.equal(typeof adapters.pnpm.install, 'function')
+  assert.equal('reinstall' in adapters.pnpm, false, '不再有重装动作')
+  for (const method of ['workspaceFile', 'profileDirs', 'readBundles', 'restoreBundles', 'enablePlugin', 'disablePlugin', 'hostActions']) {
+    assert.equal(typeof adapters.profile[method], 'function', 'profile.' + method)
+  }
+  assert.equal(typeof adapters.history.load, 'function')
+  assert.equal(typeof adapters.history.append, 'function')
+})
+
+test('适配器桩测：market 收到快照里的待更项', async () => {
+  let received = null
+  const { runUpdate } = setup({
+    market: { update: async (item) => { received = item; return outcome('succeeded') } },
+  })
+  await runUpdate('dsh-pet')
+  assert.deepEqual(received, ITEM)
+})
+
+test('适配器桩测：pnpm 直装拿包名与目标版本，失败详情写日志', async () => {
+  const { runUpdate, calls, log } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'UPDATE_FAILED', message: '市场通道失败' } }) },
+    pnpm: { install: async (name, target) => { calls.pnpm.push([name, target]); return { ok: false, detail: 'stub-locked' } } },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, false)
+  assert.deepEqual(calls.pnpm, [['dsh-pet', '1.1.0']])
+  assert.ok(log.some((line) => line.includes('stub-locked')))
+})
+
+test('适配器桩测：profile 用失败前快照补回 bundles，重启项跳过自己', async () => {
+  const { runUpdate, calls } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'bundle-in-use', message: '插件正在使用' } }) },
+    profile: { readBundles: () => ['dsh-pet'] },
+  })
+  await runUpdate('dsh-pet')
+  assert.deepEqual(calls.restore, [[['dsh-pet'], 'dsh-pet']])
+})
+
+test('适配器桩测：history.append 收到已分类的完整记录', async () => {
+  const { runUpdate, historyEntries } = setup()
+  await runUpdate('dsh-pet', 'auto')
+  const entry = historyEntries[0]
+  assert.equal(entry.name, 'dsh-pet')
+  assert.equal(entry.trigger, 'auto')
+  assert.equal(entry.status, 'succeeded')
+  assert.equal(typeof entry.durationMs, 'number')
+})
+
+test('重启队列已有别的待办：本次不排队，消息与历史写清', async () => {
+  const { runUpdate, calls, historyEntries } = setup({
+    market: { update: async () => outcome('failed', { failure: { code: 'bundle-in-use', message: '插件正在使用' } }) },
+    restartRegister: async (name, target) => {
+      calls.scheduled.push([name, target])
+      return { packageName: 'other-plugin', target: '2.0.0', phase: 'pending' }
+    },
+  })
+  const result = await runUpdate('dsh-pet')
+  assert.equal(result.ok, false)
+  assert.equal(calls.scheduled.length, 1)
+  assert.match(result.message, /已有待办 other-plugin@2\.0\.0，本次未排队/)
+  assert.equal(historyEntries[0].note, result.message)
 })
 
 

@@ -60,14 +60,22 @@ test('清理临时目录', () => {
 })
 
 test('排队收尾：装成了就是成功，哪怕操作记录已随宿主重启消失', async () => {
-  const { judgePending } = await import('../lib/test/pending.js')
-  const base = { opState: 'running', opFound: true, installed: null, target: '1.1.0', ageMs: 1000, staleMs: 60000 }
-  assert.deepEqual(judgePending({ ...base, opFound: false, installed: '1.1.0' }), { kind: 'succeeded', to: '1.1.0' })
-  assert.deepEqual(judgePending(base), { kind: 'wait' })
-  const lost = judgePending({ ...base, opFound: false })
+  const { drainState } = await import('../lib/test/pending.js')
+  const { verdict } = await import('../lib/test/deferred.js')
+  const pending = {
+    name: 'dsh-context', operationId: 'op-1',
+    from: '1.0.0', to: '1.1.0', note: '', since: '2026-12-01T03:00:00.000Z',
+  }
+  const judge = (facts = {}) => verdict(drainState(pending), {
+    opState: 'running', opFound: true, installed: null,
+    boot: '', hasActiveSessions: false, ageMs: 1000, staleMs: 60000, ...facts,
+  })
+  assert.deepEqual(judge({ opFound: false, installed: '1.1.0' }), { kind: 'succeeded', to: '1.1.0' })
+  assert.deepEqual(judge(), { kind: 'wait', reason: '市场还没执行完这次排队' })
+  const lost = judge({ opFound: false })
   assert.equal(lost.kind === 'failed' ? lost.code : '', 'PENDING_LOST')
-  const failed = judgePending({ ...base, opState: 'failed' })
+  const failed = judge({ opState: 'failed' })
   assert.equal(failed.kind === 'failed' ? failed.code : '', 'QUEUED_FAILED')
-  const timedOut = judgePending({ ...base, ageMs: 999999 })
+  const timedOut = judge({ ageMs: 999999 })
   assert.equal(timedOut.kind === 'failed' ? timedOut.code : '', 'PENDING_TIMEOUT')
 })

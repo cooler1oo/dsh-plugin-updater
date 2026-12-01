@@ -116,7 +116,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     const llm = llmFor()
     if (llm === null) return { ok: false, filename: null }
     const date = daily.today()
-    const updates = successesOn(state.history as never, date)
+    const updates = successesOn(state.history, date)
     // 先抓真实的提交说明：没有它，模型只能编造"改了什么"。
     const notes = await collectNotes(changelog, updates)
     const result = await generateWithRetry(llm, broadcastStore, {
@@ -135,37 +135,37 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     logInfo(`webServer injected, port=${String(ws?.port)}`)
     ;(webCtx as { effect(fn: () => () => void, label?: string): void }).effect(() => {
       logInfo('registering routes')
-    const dispose = mountRoutes(webCtx, state, {
-      refresh: async () => {
-        const snapshot = await adapters.market.detect()
-        state.setSnapshot(snapshot)
-        return snapshot
-      },
-      update: runUpdate,
-      updateAll: runUpdateAll,
-      rollback: async (name) => {
-        // 回退按 operationId 定位：市场只对做过兼容性校验、留下恢复点的那次
-        // 操作开放回退。找不到记录就说明没有可回退的恢复点。
-        const last = state.history.find(h => h.name === name && h.operationId !== undefined)
-        if (last?.operationId === undefined) {
-          return { ok: false, message: '没有可供回退的恢复点' }
-        }
-        return await adapters.market.rollback(last.operationId)
-      },
-      history: async () => await adapters.history.load(),
-      broadcast: async (date) => {
-        const target = date ?? daily.today()
-        const content = readBroadcast(target, `${target}-插件更新播报.md`)
-          ?? readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
-        return content === null ? null : { date: target, content }
-      },
-      broadcastDates: async () => [daily.today(), ...daily.pendingBackfill()],
-      logs: async () => readLogTail(200),
-      models: async () => await listModelProviders(findLlmService(ctx)),
-      setConfig: (patch) => { state.setConfig(configStore.patch(patch)) },
-    })
-    logInfo('routes mounted')
-    return () => { dispose() }
+      const dispose = mountRoutes(webCtx, state, {
+        refresh: async () => {
+          const snapshot = await adapters.market.detect()
+          state.setSnapshot(snapshot)
+          return snapshot
+        },
+        update: runUpdate,
+        updateAll: runUpdateAll,
+        rollback: async (name) => {
+          // 回退按 operationId 定位：市场只对做过兼容性校验、留下恢复点的那次
+          // 操作开放回退。找不到记录就说明没有可回退的恢复点。
+          const last = state.history.find(h => h.name === name && h.operationId !== undefined)
+          if (last?.operationId === undefined) {
+            return { ok: false, message: '没有可供回退的恢复点' }
+          }
+          return await adapters.market.rollback(last.operationId)
+        },
+        history: async () => await adapters.history.load(),
+        broadcast: async (date) => {
+          const target = date ?? daily.today()
+          const content = readBroadcast(target, `${target}-插件更新播报.md`)
+            ?? readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
+          return content === null ? null : { date: target, content }
+        },
+        broadcastDates: async () => [daily.today(), ...daily.pendingBackfill()],
+        logs: async () => readLogTail(200),
+        models: async () => await listModelProviders(findLlmService(ctx)),
+        setConfig: (patch) => { state.setConfig(configStore.patch(patch)) },
+      })
+      logInfo('routes mounted')
+      return () => { dispose() }
     }, 'dsh-plugin-updater: routes')
   })
 
@@ -326,7 +326,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           broadcastStore,
           (date) => ({
             date,
-            updates: successesOn(state.history as never, date),
+            updates: successesOn(state.history, date),
             notes,
             total: state.snapshot.total,
             generatedAt: state.config.broadcastTime,

@@ -181,24 +181,18 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     }
 
     // 市场失败后按分类兜底：市场会把几乎整个 node_modules 重装一遍，撞上运行中
-    // 进程占用的原生模块就改名失败，直装只动有变化的包；目录被清空或包损坏时，
-    // 残留目录会让直装再撞一次 os error 145，只有先清掉再装才能修好。
+    // 进程占用的原生模块就改名失败，直装只动有变化的包。
     let final: UpdateOutcome = outcome
     const action = classifyFailure(outcome.failure)
-    if (outcome.result === 'failed' && item.target !== null && action !== 'restart') {
-      const reinstall = pnpm.reinstall
-      const direct = action === 'reinstall'
-        ? (reinstall === undefined ? null : await reinstall(name, item.target))
-        : await pnpm.install(name, item.target)
-      if (direct !== null) {
-        log(`pnpm ${action === 'reinstall' ? '重装' : '直装'}兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
-      }
-      if (direct !== null && direct.ok) {
+    // reinstall 分类不在这里执行：市场说「没装」说明插件目录已被清空，pnpm 直装只会
+    // 再撞一次「目录不是空的」（os error 145）。重装交给市场重装或重启时的启动修复。
+    if (outcome.result === 'failed' && item.target !== null && action !== 'restart' && action !== 'reinstall') {
+      const direct = await pnpm.install(name, item.target)
+      log(`pnpm 直装兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
+      if (direct.ok) {
         final = {
           name, from: outcome.from, to: item.target, result: 'succeeded',
-          note: action === 'reinstall'
-            ? '市场通道失败，已用 pnpm 重装，重启 DSH 后生效'
-            : '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
+          note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
           finishedAt: new Date().toISOString(),
           ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
         }
@@ -206,12 +200,23 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     }
 
     const entry = toHistoryEntry(final, trigger, Date.now() - startedAt)
-    const entries = await history.append(entry)
-    state.setHistory(entries)
 
     // 需要重启才能继续的插件必须保持"停用"：占着文件的正是它自己，重新启用
     // 等于把文件又锁上，重启后照样改不了名。
     const pendingRestart = entry.status === 'restart-required'
+    let restartMessage = '插件被占用，已排入重启后更新队列'
+    if (pendingRestart) {
+      // 队列一次只挂一个跨重启待办：已有别的插件在排队时 schedule 会返回它。
+      const scheduled = await deferred.register({ name, target: item.target ?? '', source: 'restart' })
+      if (scheduled !== null && scheduled.packageName !== name) {
+        restartMessage = `已有待办 ${scheduled.packageName}@${scheduled.target}，本次未排队`
+        entry.note = restartMessage
+      }
+    }
+
+    const entries = await history.append(entry)
+    state.setHistory(entries)
+
     // 市场失败后会留下"插件被摘掉 bundles"的现场（表现为"停用"）：有用快照就补回去。
     if (bundlesBefore !== null && profile.restoreBundles(bundlesBefore, pendingRestart ? name : undefined)) {
       log(`补回被市场摘掉的 bundles：${name}`)
@@ -225,9 +230,8 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         : { ...entry, ok: true, message: entry.note }
     }
     if (pendingRestart) {
-      await deferred.register({ name, target: item.target ?? '', source: 'restart' })
       // halted：市场同一时刻只允许一个更新，后面的插件这轮不该再点。
-      return { ...entry, ok: false, halted: true, message: '插件被占用，已排入重启后更新队列' }
+      return { ...entry, ok: false, halted: true, message: restartMessage }
     }
     // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
     return {

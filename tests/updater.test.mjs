@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { updateOne, needsRestart, isRetryable, describeWait } from '../lib/test/updater.js'
+import { updateOne, statusOf, describeWait } from '../lib/test/updater.js'
 import { appendEntry, createMemoryStore } from '../lib/test/history.js'
 
 const item = { name: 'pkg', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
@@ -90,16 +90,18 @@ test('排队说明把等待原因翻译成人话', () => {
   assert.match(describeWait({ reason: 'lock', activeCount: 0 }), /lock/)
 })
 
+const failed = (failure) => ({ name: 'pkg', from: '1.0.0', to: '1.1.0', result: 'failed', finishedAt: '', failure })
+
 test('bundle-in-use 判定为需要重启', () => {
-  assert.equal(needsRestart({ code: 'bundle-in-use', message: '' }), true)
-  assert.equal(needsRestart({ code: 'UPDATE_TIMEOUT', message: '' }), false)
-  assert.equal(needsRestart(undefined), false)
+  assert.equal(statusOf(failed({ code: 'bundle-in-use', message: '' })), 'restart-required')
+  assert.equal(statusOf(failed({ code: 'UPDATE_TIMEOUT', message: '' })), 'permanent')
+  assert.equal(statusOf(failed(undefined)), 'permanent')
 })
 
 test('市场忙判定为可重试', () => {
-  assert.equal(isRetryable({ code: 'OPERATION_BUSY', message: '' }), true)
-  assert.equal(isRetryable({ code: 'bundle-in-use', message: '' }), false)
-  assert.equal(isRetryable({ code: 'X', message: '', retryable: true }), true)
+  assert.equal(statusOf(failed({ code: 'OPERATION_BUSY', message: '' })), 'retryable')
+  assert.equal(statusOf(failed({ code: 'bundle-in-use', message: '' })), 'restart-required')
+  assert.equal(statusOf(failed({ code: 'X', message: '', retryable: true })), 'retryable')
 })
 
 test('历史记录按时间倒序追加并受限', async () => {

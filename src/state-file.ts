@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import type { MachineState, StateStore } from './restart-machine.ts'
 import type { HistoryEntry, HistoryStore } from './history.ts'
+import { statusOf } from './updater.ts'
 
 /** 解析数据目录；优先用 DSH 数据目录下的插件子目录。 */
 export function dataDir(): string {
@@ -142,7 +143,13 @@ export function createHistoryStore(filename = 'history.json'): HistoryStore {
       try {
         const raw = readFileSync(path(), 'utf8')
         const parsed = JSON.parse(raw) as unknown
-        return Array.isArray(parsed) ? parsed as HistoryEntry[] : []
+        if (!Array.isArray(parsed)) return []
+        return parsed.map((raw) => {
+          const entry = raw as HistoryEntry
+          // 旧版本历史没有 status：留空会被当成永久失败，按同一套分类补算。
+          const status = (raw as { status?: HistoryEntry['status'] }).status
+          return status === undefined ? { ...entry, status: statusOf(entry) } : entry
+        })
       } catch {
         return []
       }

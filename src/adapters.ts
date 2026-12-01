@@ -15,7 +15,7 @@ import {
   fetchOperationState, rollbackOperation, waitForMarketReady,
 } from './market.ts'
 import { updateOne } from './updater.ts'
-import { directUpdate, reinstallDirect } from './pnpm-update.ts'
+import { directUpdate } from './pnpm-update.ts'
 import { readBundles, restoreBundles, workspaceFile, profileDirs } from './profile-file.ts'
 import { createHostActions, setPluginEnabled } from './host-actions.ts'
 import { appendEntry } from './history.ts'
@@ -41,8 +41,6 @@ export interface MarketAdapter {
 export interface PnpmAdapter {
   /** 把包装到指定版本；包名与版本校验在真实实现里。 */
   install(name: string, target: string): Promise<{ ok: boolean; detail: string }>
-  /** 重装：先清残留目录再装。不提供时跳过重装（老适配置 / 测试桩）。 */
-  reinstall?(name: string, target: string): Promise<{ ok: boolean; detail: string }>
 }
 
 /** profile 文件与插件启停。 */
@@ -97,7 +95,6 @@ function createMarketAdapter(): MarketAdapter {
 function createPnpmAdapter(): PnpmAdapter {
   return {
     install: (name, target) => directUpdate(name, target),
-    reinstall: (name, target) => reinstallDirect(name, target),
   }
 }
 

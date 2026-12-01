@@ -10,7 +10,7 @@ import { readConfigFile, writeConfigFile } from './config-file.ts'
 type FieldSpec =
   | { kind: 'boolean'; default: boolean }
   | { kind: 'number'; default: number; min: number; max: number }
-  | { kind: 'string'; default: string }
+  | { kind: 'string'; default: string; pattern?: RegExp }
   | { kind: 'enum'; default: string; values: readonly string[] }
 
 /** 配置字段表：默认值与取值规则。 */
@@ -21,7 +21,7 @@ const CONFIG_FIELDS = {
   allowRestart: { kind: 'boolean', default: true },
   restartWhenIdleOnly: { kind: 'boolean', default: true },
   hideWindowOnRestart: { kind: 'boolean', default: true },
-  broadcastTime: { kind: 'string', default: '23:10' },
+  broadcastTime: { kind: 'string', default: '23:10', pattern: /^([01]\d|2[0-3]):[0-5]\d$/ },
   broadcastProvider: { kind: 'string', default: '' },
   broadcastModel: { kind: 'string', default: '' },
   broadcastCustomBaseUrl: { kind: 'string', default: '' },
@@ -63,7 +63,7 @@ function coerce(spec: FieldSpec, value: unknown, fallback: unknown): unknown {
     case 'enum':
       return spec.values.includes(value as string) ? value : fallback
     case 'string':
-      return typeof value === 'string' ? value : fallback
+      return typeof value === 'string' && (spec.pattern === undefined || spec.pattern.test(value)) ? value : fallback
   }
 }
 
@@ -106,12 +106,13 @@ export class ConfigStore {
   }
 
   /**
-   * 合并一段变更：非法值保留当前值，成功后整份写回磁盘。
+   * 合并一段变更：非法值回落默认值，未提供的项保留当前值，成功后整份写回磁盘。
    * @param input - 变更片段，来源可以是 HTTP 请求体。
    * @returns 合并后的完整配置。
    */
   patch(input: unknown): UpdaterConfig {
-    this.#current = normalizeWith(this.#current, input)
+    const provided = (input !== null && typeof input === 'object' ? input : {}) as Record<string, unknown>
+    this.#current = normalizeWith(DEFAULT_CONFIG, { ...this.#current, ...provided })
     writeConfigFile(this.#current)
     return this.#current
   }

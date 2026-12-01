@@ -91,24 +91,6 @@ export type UpdateStatus =
   | 'skipped'
 
 /**
- * 判断一个失败是否意味着"需要重启 DSH 才能完成"。
- * @param failure - 失败信息。
- * @returns 是否属于重启类失败。
- */
-export function needsRestart(failure: Failure | undefined): boolean {
-  return classifyFailure(failure) === 'restart'
-}
-
-/**
- * 判断失败是否可以稍后重试。
- * @param failure - 失败信息。
- * @returns 是否可重试。
- */
-export function isRetryable(failure: Failure | undefined): boolean {
-  return classifyFailure(failure) === 'retry'
-}
-
-/**
  * 归类一次更新的结局。
  *
  * 失败码只在这里解释一次；调用方只看 status，不再比对字符串。

@@ -7,7 +7,7 @@
  * `pnpm add 包@版本` 只动有变化的包，实测三个包都能在 DSH 运行时装成功。
  */
 import { spawn } from 'node:child_process'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { profileDir } from './profile-file.ts'
 
@@ -71,24 +71,4 @@ export async function directUpdate(name: string, target: string): Promise<{ ok: 
   const installed = installedVersion(dir, name)
   if (installed !== target) return { ok: false, detail: `装完是 ${installed ?? '未知版本'}，不是 ${target}` }
   return { ok: true, detail: `${name}@${target}` }
-}
-
-/**
- * 重装一个包：先清掉残留的包目录，再直装。
- *
- * 市场说「没装」或直装撞上「目录不是空的」（os error 145）时，残留目录会让
- * 直装再次失败；清掉它再装是唯一能修好的路径。
- * @param name - 包名。
- * @param target - 目标版本。
- * @returns 是否装成，以及给人看的说明。
- */
-export async function reinstallDirect(name: string, target: string): Promise<{ ok: boolean; detail: string }> {
-  // 先校验再删：包名不合法时绝不能碰文件系统。
-  if (!SAFE_NAME.test(name) || !SAFE_VERSION.test(target)) {
-    return { ok: false, detail: `包名或版本不合法：${name}@${target}` }
-  }
-  const dir = profileDir()
-  if (dir === null) return { ok: false, detail: '找不到 profile 目录' }
-  rmSync(join(dir, 'node_modules', name), { recursive: true, force: true })
-  return await directUpdate(name, target)
 }

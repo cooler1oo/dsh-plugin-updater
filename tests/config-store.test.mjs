@@ -56,7 +56,7 @@ test('patch 合并变更、返回完整配置，并按旧格式落盘', () => {
   )
 })
 
-test('patch 拒绝非法值：保留当前值，未知字段丢弃', () => {
+test('patch 拒绝非法值：回落默认值，未提供的项保留当前值', () => {
   const dir = freshDir()
   const store = new ConfigStore()
   store.load()
@@ -65,13 +65,23 @@ test('patch 拒绝非法值：保留当前值，未知字段丢弃', () => {
     allowRestart: 'yes', checkIntervalMinutes: 'abc', activeWindow: 5,
     notifyMode: 'loud', broadcastModel: null, bogusKey: 1,
   })
-  assert.equal(next.allowRestart, false)
+  assert.equal(next.allowRestart, DEFAULT_CONFIG.allowRestart)
   assert.equal(next.checkIntervalMinutes, DEFAULT_CONFIG.checkIntervalMinutes)
-  assert.equal(next.activeWindow, '09:00-18:00')
+  assert.equal(next.activeWindow, DEFAULT_CONFIG.activeWindow)
   assert.equal(next.notifyMode, 'banner')
   assert.equal(next.broadcastModel, '')
   assert.equal('bogusKey' in next, false)
   assert.equal(readFileSync(join(dir, 'config.json'), 'utf8'), oldFormat(next))
+})
+
+test('patch 校验 broadcastTime 的 HH:MM 格式，全角冒号回落默认值', () => {
+  const dir = freshDir()
+  const store = new ConfigStore()
+  store.load()
+  assert.equal(store.patch({ broadcastTime: '07:05' }).broadcastTime, '07:05')
+  const next = store.patch({ broadcastTime: '23：10' })
+  assert.equal(next.broadcastTime, DEFAULT_CONFIG.broadcastTime)
+  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).broadcastTime, DEFAULT_CONFIG.broadcastTime)
 })
 
 test('patch 把检查间隔夹进 1..1440', () => {
