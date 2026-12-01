@@ -108,6 +108,29 @@ export async function settleDeferred(
 }
 
 /**
+ * 市场失败后可能把插件连依赖行和 node_modules 一起删掉：实测 dsh-connect-workbuddy
+ * 在关机时执行排队更新，失败后依赖、bundles、目录全没了，市场只留一条 broken 记录。
+ * 这里按原版本用 pnpm 装回去（pnpm add 会同时写回依赖行）。
+ * @param deps - 只用 profile 与 pnpm 两个适配器。
+ * @param name - 包名。
+ * @param from - 更新前装着的版本；拿不到就不动，避免装错版本。
+ * @param log - 日志出口。
+ * @returns 是否真的补装过。
+ */
+export async function repairRemoved(
+  deps: Pick<Adapters, 'profile' | 'pnpm'>,
+  name: string,
+  from: string | null,
+  log: (message: string) => void = logInfo,
+): Promise<boolean> {
+  if (from === null || from === '') return false
+  if (deps.profile.readDependency(name) !== null && deps.profile.hasPackage(name)) return false
+  const back = await deps.pnpm.install(name, from)
+  log(`补回被市场删掉的插件 ${name}@${from}：${back.ok ? '成功' : '失败'} ${back.detail}`)
+  return back.ok
+}
+
+/**
  * 构造更新编排函数。
  *
  * @param deps - 状态、四类适配器、排队与重启队列。
@@ -198,6 +221,9 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         }
       }
     }
+
+    // 失败后插件可能整个消失（依赖行与目录都被市场删掉）：按原版本装回去。
+    if (final.result !== 'succeeded') await repairRemoved({ profile, pnpm }, name, item.installed, log)
 
     const entry = toHistoryEntry(final, trigger, Date.now() - startedAt)
 

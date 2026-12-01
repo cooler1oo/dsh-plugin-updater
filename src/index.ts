@@ -26,7 +26,7 @@ import type { LlmClient } from './broadcast.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { MachineActions } from './restart-machine.ts'
 import { createAdapters } from './adapters.ts'
-import { createRunUpdate, settleDeferred, STALE_PENDING_MS } from './update-flow.ts'
+import { createRunUpdate, settleDeferred, repairRemoved, STALE_PENDING_MS } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
 import { inActiveWindow } from './window.ts'
 
@@ -314,6 +314,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           staleMs: STALE_PENDING_MS,
         })
         if (decision.kind === 'wait' || decision.kind === 'continue') return
+        // 排队项是市场自己在关机时执行的：它失败后删掉了插件也不会告诉我们，只能这里补。
+        if (decision.kind === 'failed') await repairRemoved(adapters, pending.name, pending.from, logInfo)
         state.setHistory(await settleDeferred(adapters.history, pending, decision))
         clearPendingUpdate()
         logInfo(`排队更新收尾 ${pending.name}：${decision.kind}`)

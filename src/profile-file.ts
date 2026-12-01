@@ -86,6 +86,29 @@ export function readBundles(): string[] | null {
   }
 }
 
+/** 读出依赖表里某个包的版本写法；没有这一行时返回 null。 */
+export function readDependency(name: string): string | null {
+  const path = profilePackageJson()
+  if (path === null) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { dependencies?: Record<string, unknown> }
+    const spec = parsed.dependencies?.[name]
+    return typeof spec === 'string' ? spec : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * node_modules 里是否真有这个包。
+ *
+ * 只看目录在不在不够：市场更新失败后目录可能还在、里面已经被清空（实测残留 0 个文件）。
+ */
+export function hasPackage(name: string): boolean {
+  const dir = profileDir()
+  return dir !== null && existsSync(join(dir, 'node_modules', name, 'package.json'))
+}
+
 /**
  * 把 expected 里缺失的条目按原位置补进 current。
  *

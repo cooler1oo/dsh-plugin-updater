@@ -44,6 +44,12 @@ test('没有同名行时新增一行到列表末尾', () => {
   assert.equal(lines[idx - 1].includes('dsh-cost-meter'), true, '应插在列表末尾而不是其它位置')
 })
 
+test('新增带 @ 的包名要加引号，否则 pnpm 拒绝加载整个配置', () => {
+  const out = mergeExemption(BASE, '@scope/pkg', '1.0.0')
+  assert.match(out.content, /  - '@scope\/pkg@1\.0\.0'/)
+  assert.equal(out.content.includes('  - @scope/pkg'), false)
+})
+
 test('配置缺少排除列表时给出原因且不改动', () => {
   const out = mergeExemption('packages:\n  - .\n', 'x', '1.0.0')
   assert.equal(out.changed, false)

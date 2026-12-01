@@ -88,7 +88,8 @@ export function mergeExemption(content: string, name: string, version: string): 
     const line = lines[i]
     if (line !== undefined && line.trim() !== '') insertAt = i + 1
   }
-  lines.splice(insertAt, 0, `  - ${name}@${version}`)
+  // 带 @ 的包名在 YAML 里不能裸写（pnpm 会报 unexpected character: @ 并拒绝加载整个配置）。
+  lines.splice(insertAt, 0, name.startsWith('@') ? `  - '${name}@${version}'` : `  - ${name}@${version}`)
   return { content: lines.join('\n'), changed: true }
 }
 

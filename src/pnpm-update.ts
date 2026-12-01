@@ -24,8 +24,16 @@ import { profileDir } from './profile-file.ts'
  */
 function run(command: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
   return new Promise(resolve => {
-    // 参数里有市场下发的包名与版本：不走 shell，避免被拼成另一条命令。
-    const child = spawn(command, args, { cwd, shell: false, windowsHide: true })
+    // 参数里有市场下发的包名与版本：已由 SAFE_NAME/SAFE_VERSION 收紧（无空格与引号），
+    // 不会被拼成另一条命令。Windows 上 pnpm 是 .cmd 批处理，shell:false 会同步抛
+    // EINVAL（实测手动更新因此直接 500），只能过 shell。
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, args, { cwd, shell: process.platform === 'win32', windowsHide: true })
+    } catch (error) {
+      resolve({ code: -1, output: String(error) })
+      return
+    }
     let output = ''
     const timer = setTimeout(() => { child.kill() }, timeoutMs)
     const finish = (code: number): void => {

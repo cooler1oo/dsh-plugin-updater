@@ -16,7 +16,7 @@ import {
 } from './market.ts'
 import { updateOne } from './updater.ts'
 import { directUpdate } from './pnpm-update.ts'
-import { readBundles, restoreBundles, workspaceFile, profileDirs } from './profile-file.ts'
+import { readBundles, restoreBundles, workspaceFile, profileDirs, readDependency, hasPackage } from './profile-file.ts'
 import { createHostActions, setPluginEnabled } from './host-actions.ts'
 import { appendEntry } from './history.ts'
 import { createHistoryStore } from './state-file.ts'
@@ -51,6 +51,10 @@ export interface ProfileAdapter {
   profileDirs(): string[]
   /** 读出 `dsh.profile.bundles`。 */
   readBundles(): string[] | null
+  /** 读依赖表里某个包的版本写法。 */
+  readDependency(name: string): string | null
+  /** node_modules 里是否真有这个包。 */
+  hasPackage(name: string): boolean
   /** 补回被市场摘掉的 bundles。 */
   restoreBundles(expected: string[], skip?: string): boolean
   /** 启用插件。 */
@@ -107,6 +111,8 @@ function createProfileAdapter(): ProfileAdapter {
     workspaceFile,
     profileDirs,
     readBundles,
+    readDependency,
+    hasPackage,
     restoreBundles,
     enablePlugin: (name) => setPluginEnabled(name, true),
     disablePlugin: (name) => setPluginEnabled(name, false),

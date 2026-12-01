@@ -42,6 +42,8 @@ function setup(overrides = {}) {
       profileDirs: () => [],
       readBundles: () => null,
       restoreBundles: (expected, skip) => { calls.restore.push([expected, skip]); return true },
+      readDependency: () => '1.0.0',
+      hasPackage: () => true,
       enablePlugin: async () => {},
       disablePlugin: async () => {},
       hostActions: () => ({}),
@@ -286,7 +288,7 @@ test('createAdapters 装配四类适配器，方法可调用', () => {
   }
   assert.equal(typeof adapters.pnpm.install, 'function')
   assert.equal('reinstall' in adapters.pnpm, false, '不再有重装动作')
-  for (const method of ['workspaceFile', 'profileDirs', 'readBundles', 'restoreBundles', 'enablePlugin', 'disablePlugin', 'hostActions']) {
+  for (const method of ['workspaceFile', 'profileDirs', 'readBundles', 'readDependency', 'hasPackage', 'restoreBundles', 'enablePlugin', 'disablePlugin', 'hostActions']) {
     assert.equal(typeof adapters.profile[method], 'function', 'profile.' + method)
   }
   assert.equal(typeof adapters.history.load, 'function')
