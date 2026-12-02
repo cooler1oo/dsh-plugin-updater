@@ -10,6 +10,7 @@ import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
 import {
   fetchStatus, fetchBroadcast, fetchBroadcastDates, fetchBroadcastUnread, markBroadcastRead,
   fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig,
+  probeLlm, generateBroadcast,
 } from './api.ts'
 import type { ProviderCatalog } from '../llm.ts'
 import { LiveLog, SuccessRecords } from './records.tsx'
@@ -44,6 +45,8 @@ export function UpdaterPanel(): JSX.Element {
   const [logs, setLogs] = useState<string[]>([])
   const [models, setModels] = useState<ProviderCatalog[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [probeResult, setProbeResult] = useState<string | null>(null)
+  const [newsBusy, setNewsBusy] = useState(false)
 
   const load = useCallback(async (preserveError = false): Promise<void> => {
     try {
@@ -81,6 +84,42 @@ export function UpdaterPanel(): JSX.Element {
       // 标记已读失败不影响正常阅读。
     }
   }, [])
+
+  /** 试调一次模型，把结果与流块类型显示在设置页。 */
+  const onProbe = async (): Promise<void> => {
+    setProbeResult('正在试调模型…')
+    try {
+      const res = await probeLlm()
+      if (res.ok) {
+        setProbeResult(`模型可用，回复：${(res.text ?? '').slice(0, 80)}`)
+      } else {
+        const types = (res.chunks ?? []).map(c => c.type).slice(0, 6).join(', ')
+        setProbeResult(`模型不可用：${res.error ?? '原因未知'}（收到 ${(res.chunks ?? []).length} 块${types === '' ? '' : '：' + types}）`)
+      }
+    } catch (cause) {
+      setProbeResult(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  /** 立即生成播报：先补今天，再看选中的日期。 */
+  const onGenerateNews = async (): Promise<void> => {
+    setNewsBusy(true)
+    try {
+      const target = selectedNewsDate === '' ? undefined : selectedNewsDate
+      const res = await generateBroadcast(target)
+      if (res.ok) {
+        await loadBroadcastFor(target)
+        setNotice(`播报已生成：${res.filename ?? ''}`)
+        setError(null)
+      } else {
+        setError(`播报生成失败：${res.reason ?? '原因未知'}`)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setNewsBusy(false)
+    }
+  }
 
   const loadBroadcastFor = useCallback(async (date?: string): Promise<void> => {
     setNewsLoading(true)
@@ -385,6 +424,10 @@ export function UpdaterPanel(): JSX.Element {
             <TextField label="播报模型" hint="没拿到模型清单，可直接填模型标识；留空则跟随默认"
               value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
           )}
+          <div style={{ margin: '10px 0 4px' }}>
+            <button className="upd-btn" onClick={() => { void onProbe() }}>测试模型</button>
+            {probeResult === null ? null : <div className="upd-muted" style={{ marginTop: 6 }}>{probeResult}</div>}
+          </div>
           <SelectField label="思考强度" hint="撰写播报属于改写任务，低即可"
             value={config.broadcastReasoningEffort}
             options={['off', 'low', 'medium', 'high', 'max'].map(v => ({ value: v, label: v }))}
@@ -419,6 +462,10 @@ export function UpdaterPanel(): JSX.Element {
               </select>
             </div>
           ) : null}
+          <button className="upd-btn" style={{ marginBottom: 10 }} disabled={newsBusy}
+            onClick={() => { void onGenerateNews() }}>
+            {newsBusy ? '正在生成…' : '立即生成播报'}
+          </button>
           {newsLoading ? (
             <div className="upd-muted">正在读取播报…</div>
           ) : news === null ? (

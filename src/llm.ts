@@ -67,12 +67,13 @@ function looksLikeLlm(value: unknown): value is LlmService {
  */
 export function createLlmClient(
   service: LlmService,
-  options: { provider?: string; model?: string; reasoningEffort?: string },
+  options: { provider?: string; model?: string; reasoningEffort?: string; trace?: (chunk: unknown) => void },
 ): LlmClient {
   return {
     async complete(prompt: string): Promise<string> {
       const parts: string[] = []
       let finish = ''
+      let received = 0
       for await (const chunk of service.stream({
         ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
         ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
@@ -80,6 +81,8 @@ export function createLlmClient(
         // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
       })) {
+        received += 1
+        options.trace?.(chunk)
         if ((chunk as { type?: unknown } | null)?.type === 'finish') {
           const reason = (chunk as { reason?: unknown }).reason
           finish = typeof reason === 'string' ? reason : ''
@@ -87,10 +90,67 @@ export function createLlmClient(
         parts.push(chunkText(chunk))
       }
       const body = parts.join('')
-      // 空结果最常见的原因是调用参数不对，把 finish 原因带出去才查得动。
-      if (body.trim() === '') throw new Error(`模型返回空内容（finish: ${finish === '' ? '无' : finish}）`)
+      // 空结果最常见的原因是调用参数不对，把 finish 原因与收到几块带出去才查得动。
+      if (body.trim() === '') {
+        throw new Error(`模型返回空内容（finish: ${finish === '' ? '无' : finish}，收到 ${received} 块）`)
+      }
       return body
     },
+  }
+}
+
+/** 一次试调模型拿到的流块摘要。 */
+export interface LlmProbeResult {
+  ok: boolean
+  /** 模型回复的正文；失败时没有。 */
+  text?: string
+  /** 失败原因。 */
+  error?: string
+  /** 收到的每个流块的类型与文本长度；用来判断适配器到底回了什么。 */
+  chunks: Array<{ type: string; length: number }>
+}
+
+/**
+ * 用当前配置试调一次模型，并把收到的流块摘要带回来。
+ *
+ * 播报连续几天只记「模型返回空内容」，查不动；这里把流块类型与 finish 原因暴露出来，
+ * 设置页的「测试模型」也用它。
+ * @param service - 宿主模型服务。
+ * @param options - 提供商、模型、思考强度。
+ * @param prompt - 试调用的话；越短越省。
+ * @param timeoutMs - 超时时间。
+ * @returns 试调结果。
+ */
+export async function probeLlm(
+  service: LlmService,
+  options: { provider?: string; model?: string; reasoningEffort?: string },
+  prompt = '只回复两个字：可用',
+  timeoutMs = 30_000,
+): Promise<LlmProbeResult> {
+  const chunks: Array<{ type: string; length: number }> = []
+  const client = createLlmClient(service, {
+    ...options,
+    trace: (chunk) => {
+      const type = typeof (chunk as { type?: unknown } | null)?.type === 'string'
+        ? String((chunk as { type: string }).type)
+        : typeof chunk
+      chunks.push({ type, length: chunkText(chunk).length })
+    },
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<{ ok: false; error: string }>(resolve => {
+    timer = setTimeout(() => { resolve({ ok: false, error: `模型在 ${Math.round(timeoutMs / 1000)} 秒内没有返回` }) }, timeoutMs)
+    timer.unref?.()
+  })
+  const call = client.complete(prompt).then(
+    text => ({ ok: true as const, text }),
+    (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }),
+  )
+  try {
+    const result = await Promise.race([call, timeout])
+    return { ...result, chunks }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 

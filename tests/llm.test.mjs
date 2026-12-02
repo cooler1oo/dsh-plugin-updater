@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLlmClient } from '../lib/test/llm.js'
+import { createLlmClient, probeLlm } from '../lib/test/llm.js'
 
 /** 假模型服务：记录调用参数，按给定顺序吐块。 */
 function fakeService(chunks) {
@@ -50,13 +50,39 @@ test('推理过程的文本不算正文', async () => {
   assert.equal(await createLlmClient(service, {}).complete('x'), '结论')
 })
 
+test('试调模型返回正文与流块摘要', async () => {
+  const service = fakeService([
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'text-delta', index: 0, text: '可用' },
+    { type: 'finish', reason: 'stop' },
+  ])
+  const result = await probeLlm(service, { provider: 'workbuddy', model: 'hy4flash-free' })
+  assert.equal(result.ok, true)
+  assert.equal(result.text, '可用')
+  assert.deepEqual(result.chunks.map(c => c.type), ['block-start', 'text-delta', 'finish'])
+})
+
+test('试调遇到空流时把收到的块数带出来', async () => {
+  const result = await probeLlm(fakeService([]), {})
+  assert.equal(result.ok, false)
+  assert.match(result.error, /模型返回空内容（finish: 无，收到 0 块）/)
+  assert.deepEqual(result.chunks, [])
+})
+
+test('试调把异常原因原样带回', async () => {
+  const broken = { stream() { throw new Error('provider route missing') } }
+  const result = await probeLlm(broken, {})
+  assert.equal(result.ok, false)
+  assert.match(result.error, /provider route missing/)
+})
+
 test('模型没输出正文时抛出带 finish 原因的错误', async () => {
   await assert.rejects(
     () => createLlmClient(fakeService([{ type: 'finish', reason: 'length' }]), {}).complete('x'),
-    /模型返回空内容（finish: length）/,
+    /模型返回空内容（finish: length，收到 1 块）/,
   )
   await assert.rejects(
     () => createLlmClient(fakeService([{ type: 'usage', usage: {} }]), {}).complete('x'),
-    /模型返回空内容（finish: 无）/,
+    /模型返回空内容（finish: 无，收到 1 块）/,
   )
 })
