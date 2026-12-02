@@ -11,6 +11,8 @@ import { DEFAULT_CONFIG } from '../lib/test/config.js'
 import { createMemoryStore, schedule } from '../lib/test/restart-machine.js'
 import { createRestartResume } from '../lib/test/resume-restart.js'
 
+const BOOT = '2026-12-02T03:00:00.000Z'
+
 /** 造一个只够推一次重启链路的环境。 */
 function makeEnv(overrides = {}) {
   const store = createMemoryStore()
@@ -40,6 +42,8 @@ function makeEnv(overrides = {}) {
     setSnapshot: (next) => { seen.push('setSnapshot'); snapshot.items = next.items },
     installedVersions: async () => overrides.installed ?? { pkg: '2.0.0' },
     runUpdate: async (name, trigger) => { seen.push('runUpdate:' + name + ':' + trigger); return { ok: true, message: 'done' } },
+    history: () => overrides.history ?? [],
+    bootStartedAt: overrides.bootAt ?? BOOT,
     waitReady: async () => { seen.push('waitReady'); return true },
     log: (message) => seen.push('log:' + message),
     // 测试里用不到快照内容，只需引用一次避免 lint 抱怨。
@@ -101,6 +105,32 @@ test('同时触发两次只跑一遍', async () => {
   await schedule(env.store, 'pkg', '2.0.0')
   await Promise.all([env.resume(), env.resume()])
   assert.equal(env.seen.filter((line) => line === 'hostActions').length, 1)
+})
+
+test('历史里本进程写下的「重启后生效」会被认领并推进', async () => {
+  const env = makeEnv({ sessions: true, history: [{
+    name: 'pkg', from: '1.0.0', to: '2.0.0', result: 'succeeded',
+    status: 'restart-required', needsRestart: true, trigger: 'auto',
+    note: '已覆盖安装，重启 DSH 后生效', finishedAt: '2026-12-02T04:00:00.000Z',
+  }] })
+  await env.resume()
+  assert.ok(env.seen.some((line) => line.includes('安排重启 DSH')))
+  const saved = await env.store.load()
+  assert.equal(saved.phase, 'pending')
+  assert.equal(saved.packageName, 'pkg')
+})
+
+test('认领过的记录不会反复排重启', async () => {
+  const env = makeEnv({ sessions: true, history: [{
+    name: 'pkg', from: '1.0.0', to: '2.0.0', result: 'succeeded',
+    status: 'restart-required', needsRestart: true, trigger: 'auto',
+    note: '已覆盖安装，重启 DSH 后生效', finishedAt: '2026-12-02T04:00:00.000Z',
+  }] })
+  await env.resume()
+  await env.store.clear()
+  await env.resume()
+  assert.equal(env.seen.filter((line) => line === 'hostActions').length, 1, '清理待办后再巡查不能重新排上')
+  assert.equal(await env.store.load(), null)
 })
 
 test('waitForReady 只在启动时传 true 才等', async () => {

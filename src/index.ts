@@ -7,7 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ConfigStore } from './config.ts'
 import { UpdaterState } from './state.ts'
-import { claimRestartPending, lastAttemptAt } from './history.ts'
+import { lastAttemptAt } from './history.ts'
 import type { HistoryEntry } from './history.ts'
 import { pruneHistory } from './history-prune.ts'
 import { rollbackOptions } from './rollback-plan.ts'
@@ -82,6 +82,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     setSnapshot: (snapshot) => { state.setSnapshot(snapshot) },
     installedVersions: () => adapters.market.installedVersions(),
     runUpdate,
+    history: () => state.history,
+    bootStartedAt,
     waitReady: () => adapters.market.waitReady(),
     log: logInfo,
   })
@@ -335,19 +337,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       }
     }
 
-    // 旧版本只写「重启后生效」却从没登记重启待办：把这类记录补登记，重启一次就改口。
-    const claimedRestarts = new Set<string>()
-    const claimOrphanRestart = async (): Promise<void> => {
-      if ((await restartStore.load()) !== null) return
-      const claim = claimRestartPending(state.history, bootStartedAt)
-      if (claim === null) return
-      const key = `${claim.name}@${claim.target}`
-      if (claimedRestarts.has(key)) return
-      claimedRestarts.add(key)
-      await schedule(restartStore, claim.name, claim.target)
-      logInfo(`发现 ${key} 已装好但还没重启生效，安排重启 DSH 加载新版本`)
-    }
-
     let ticking = false
     const tickOnce = async (): Promise<void> => {
       try {
@@ -356,7 +345,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
         // 重启待办常常卡在"等会话结束"：每轮都再看一眼，不必等下次启动才继续。
-        await claimOrphanRestart().catch((error: unknown) => { logError('claim-restart', error) })
         await resumeLastRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
         const snapshot = await adapters.market.detect()
         // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。

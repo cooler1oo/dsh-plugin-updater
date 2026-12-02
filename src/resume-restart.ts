@@ -11,7 +11,9 @@ import type { RunOutcome } from './update-flow.ts'
 import type { Snapshot } from './types.ts'
 import type { Trigger } from './history.ts'
 import type { UpdaterConfig } from './config.ts'
-import { resume } from './restart-machine.ts'
+import { resume, schedule } from './restart-machine.ts'
+import { claimRestartPending } from './history.ts'
+import type { HistoryEntry } from './history.ts'
 
 /** 推进重启链路所需的全部外部依赖。 */
 export interface RestartResumeDeps {
@@ -31,6 +33,10 @@ export interface RestartResumeDeps {
   installedVersions: () => Promise<Record<string, string> | null>
   /** 走正常的更新编排（含直装兜底）。 */
   runUpdate: (name: string, trigger: Trigger) => Promise<RunOutcome>
+  /** 历史记录（用来认领旧版本留下的、没人推的「重启后生效」）。 */
+  history: () => HistoryEntry[]
+  /** 本次宿主进程启动时间（ISO）。 */
+  bootStartedAt: string
   /** 等宿主 Web 服务就绪。 */
   waitReady: () => Promise<boolean>
   /** 日志出口。 */
@@ -44,17 +50,33 @@ export interface RestartResumeDeps {
  */
 export function createRestartResume(deps: RestartResumeDeps): (waitForReady?: boolean) => Promise<void> {
   let running = false
+  // 认领过的记录不再认领：否则收尾清空待办后，同一轮巡查会把它重新排上、反复重启。
+  const claimed = new Set<string>()
+  const claimOrphan = async (): Promise<void> => {
+    if ((await deps.store.load()) !== null) return
+    const claim = claimRestartPending(deps.history(), deps.bootStartedAt)
+    if (claim === null) return
+    const key = `${claim.name}@${claim.target}`
+    if (claimed.has(key)) return
+    claimed.add(key)
+    await schedule(deps.store, claim.name, claim.target)
+    deps.log(`发现 ${key} 已装好但还没重启生效，安排重启 DSH 加载新版本`)
+  }
   return async (waitForReady = false) => {
     if (running) return
     running = true
     try {
       if (waitForReady) await deps.waitReady()
-      const saved = await deps.store.load()
-      if (saved === null) return
       if (!deps.config().allowRestart) {
-        deps.log(`重启后更新待办（${saved.packageName}@${saved.target}）：配置禁止自动重启，等你手动重启`)
+        const blocked = await deps.store.load()
+        if (blocked !== null) {
+          deps.log(`重启后更新待办（${blocked.packageName}@${blocked.target}）：配置禁止自动重启，等你手动重启`)
+        }
         return
       }
+      if ((await deps.store.load()) === null) await claimOrphan()
+      const saved = await deps.store.load()
+      if (saved === null) return
       const actions: MachineActions = {
         ...deps.hostActions({
           restartWhenIdleOnly: () => deps.config().restartWhenIdleOnly,
