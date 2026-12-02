@@ -7,11 +7,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
-import { createRunUpdate } from '../lib/test/update-flow.js'
-import { schedule, resume, createMemoryStore } from '../lib/test/restart-machine.js'
-import { markEffective, RESTART_NOTE } from '../lib/test/history.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
+import { createRunUpdate } from '../lib/test/app/update-flow.js'
+import { schedule, resume, createMemoryStore } from '../lib/test/domain/restart-machine.js'
+import { markEffective, RESTART_NOTE } from '../lib/test/domain/history.js'
 
 /** 造一个只够跑一次直装更新的假环境。 */
 function makeEnv() {

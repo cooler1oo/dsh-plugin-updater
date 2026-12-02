@@ -1,7 +1,7 @@
 /** 失败原因中文说明的测试：每一类现有失败都要有一句固定短语。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describeFailure, UNKNOWN_FAILURE_MESSAGE } from '../lib/test/failure-messages.js'
+import { describeFailure, UNKNOWN_FAILURE_MESSAGE } from '../lib/test/shared/failure-messages.js'
 
 test('没有失败信息或无法识别时返回未知原因', () => {
   assert.equal(UNKNOWN_FAILURE_MESSAGE, '插件更新失败（未知原因）')

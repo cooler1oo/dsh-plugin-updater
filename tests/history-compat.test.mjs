@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 const dir = mkdtempSync(join(tmpdir(), 'updater-history-'))
 process.env.DSH_PLUGIN_DATA_DIR = dir
-const { createHistoryStore } = await import('../lib/test/state-file.js')
+const { createHistoryStore } = await import('../lib/test/infra/history-store.js')
 
 test('旧历史缺 status：load 补算分类，可重试记录不被判成永久失败', async () => {
   writeFileSync(join(dir, 'history.json'), JSON.stringify([
