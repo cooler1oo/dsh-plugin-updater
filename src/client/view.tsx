@@ -10,6 +10,7 @@ import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
 import {
   fetchStatus, fetchBroadcast, fetchBroadcastDates, fetchBroadcastUnread, markBroadcastRead,
   fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig,
+  probeLlm, generateBroadcast,
 } from './api.ts'
 import type { ProviderCatalog } from '../llm.ts'
 import { LiveLog, SuccessRecords } from './records.tsx'
@@ -44,6 +45,8 @@ export function UpdaterPanel(): JSX.Element {
   const [logs, setLogs] = useState<string[]>([])
   const [models, setModels] = useState<ProviderCatalog[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [probeResult, setProbeResult] = useState<string | null>(null)
+  const [newsBusy, setNewsBusy] = useState(false)
 
   const load = useCallback(async (preserveError = false): Promise<void> => {
     try {
@@ -81,6 +84,42 @@ export function UpdaterPanel(): JSX.Element {
       // 标记已读失败不影响正常阅读。
     }
   }, [])
+
+  /** 试调一次模型，把结果与流块类型显示在设置页。 */
+  const onProbe = async (): Promise<void> => {
+    setProbeResult('正在试调模型…')
+    try {
+      const res = await probeLlm()
+      if (res.ok) {
+        setProbeResult(`模型可用，回复：${(res.text ?? '').slice(0, 80)}`)
+      } else {
+        const types = (res.chunks ?? []).map(c => c.type).slice(0, 6).join(', ')
+        setProbeResult(`模型不可用：${res.error ?? '原因未知'}（收到 ${(res.chunks ?? []).length} 块${types === '' ? '' : '：' + types}）`)
+      }
+    } catch (cause) {
+      setProbeResult(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  /** 立即生成播报：先补今天，再看选中的日期。 */
+  const onGenerateNews = async (): Promise<void> => {
+    setNewsBusy(true)
+    try {
+      const target = selectedNewsDate === '' ? undefined : selectedNewsDate
+      const res = await generateBroadcast(target)
+      if (res.ok) {
+        await loadBroadcastFor(target)
+        setNotice(`播报已生成：${res.filename ?? ''}`)
+        setError(null)
+      } else {
+        setError(`播报生成失败：${res.reason ?? '原因未知'}`)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setNewsBusy(false)
+    }
+  }
 
   const loadBroadcastFor = useCallback(async (date?: string): Promise<void> => {
     setNewsLoading(true)
@@ -226,6 +265,9 @@ export function UpdaterPanel(): JSX.Element {
   const count = items.length
   const providers = models ?? []
   const currentProvider = providers.find(p => p.id === config?.broadcastProvider) ?? null
+  // 思考强度是逐个模型声明的：选错强度会被适配器直接拒绝（hy4flash-free 只认 high）。
+  const currentModel = currentProvider?.models.find(m => m.id === config?.broadcastModel) ?? null
+  const effortChoices = currentModel?.efforts ?? []
   const checkedLabel = snapshot === null || snapshot.checkedAt.startsWith('1970')
     ? '尚未检测'
     : formatLocalDateTime(snapshot.checkedAt)
@@ -356,7 +398,7 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ restartWhenIdleOnly: v }) }} />
           <Toggle label="重启时隐藏窗口" hint="尽量减少前台闪动" value={config.hideWindowOnRestart}
             onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
-          <TextField label="播报生成时间" hint="每天在这个时刻撰写播报（24 小时制 HH:MM，失焦或回车生效）" value={config.broadcastTime}
+          <TextField label="每日收尾检查时刻" hint="播报会在每次更新完成后立即追加；到这时当天仍没有播报，就写一份「当日无更新」（24 小时制 HH:MM，不调用模型，失焦或回车生效）" value={config.broadcastTime}
             onChange={(v) => { void onChange({ broadcastTime: v }) }} />
           <SelectField label="模型提供商"
             hint={models === null ? '正在读取 DSH 可用的提供商…' : providers.length === 0 ? '没读到 DSH 的提供商，可直接填模型标识' : '列出 DSH 当前可用的提供商'}
@@ -380,14 +422,31 @@ export function UpdaterPanel(): JSX.Element {
             <SelectField label="播报模型" hint="用于撰写播报的模型"
               value={config.broadcastModel}
               options={[{ value: '', label: '默认' }, ...currentProvider.models.map(m => ({ value: m.id, label: m.name }))]}
-              onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+              onChange={(v) => {
+                const picked = currentProvider.models.find(m => m.id === v) ?? null
+                const efforts = picked?.efforts ?? []
+                // 换了模型就把不支持的强度换成它的默认值，不让界面留着无效组合。
+                const next = picked !== null && efforts.length > 0 && !efforts.includes(config.broadcastReasoningEffort)
+                  ? picked.defaultEffort ?? efforts[0]
+                  : config.broadcastReasoningEffort
+                void onChange({ broadcastModel: v, broadcastReasoningEffort: next as UpdaterConfig['broadcastReasoningEffort'] })
+              }} />
           ) : (
             <TextField label="播报模型" hint="没拿到模型清单，可直接填模型标识；留空则跟随默认"
               value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
           )}
-          <SelectField label="思考强度" hint="撰写播报属于改写任务，低即可"
+          <div style={{ margin: '10px 0 4px' }}>
+            <button className="upd-btn" onClick={() => { void onProbe() }}>测试模型</button>
+            {probeResult === null ? null : <div className="upd-muted" style={{ marginTop: 6 }}>{probeResult}</div>}
+          </div>
+          <SelectField label="思考强度"
+            hint={effortChoices.length === 0
+              ? '撰写播报属于改写任务，低即可'
+              : effortChoices.includes(config.broadcastReasoningEffort)
+                ? `该模型支持：${effortChoices.join(' / ')}`
+                : `当前值不被该模型支持，请改选：${effortChoices.join(' / ')}`}
             value={config.broadcastReasoningEffort}
-            options={['off', 'low', 'medium', 'high', 'max'].map(v => ({ value: v, label: v }))}
+            options={(effortChoices.length > 0 ? effortChoices : ['off', 'low', 'medium', 'high', 'max']).map(v => ({ value: v, label: v }))}
             onChange={(v) => { void onChange({ broadcastReasoningEffort: v as UpdaterConfig['broadcastReasoningEffort'] }) }} />
           <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
             onChange={(v) => { void onChange({ autoRollback: v }) }} />
@@ -419,6 +478,10 @@ export function UpdaterPanel(): JSX.Element {
               </select>
             </div>
           ) : null}
+          <button className="upd-btn" style={{ marginBottom: 10 }} disabled={newsBusy}
+            onClick={() => { void onGenerateNews() }}>
+            {newsBusy ? '正在生成…' : '立即生成播报'}
+          </button>
           {newsLoading ? (
             <div className="upd-muted">正在读取播报…</div>
           ) : news === null ? (

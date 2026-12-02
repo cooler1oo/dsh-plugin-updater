@@ -4,7 +4,7 @@
  * 播报是运行期产物，写插件数据目录，不进 Git 仓库。
  * 每天一个文件；生成失败时保留"待补写"标记，下次启动补。
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from './state-file.ts'
 
@@ -199,4 +199,66 @@ export function markBroadcastRead(date: string): string[] {
 export function shouldPushBroadcast(broadcastDate: string | null, readDates: readonly string[]): boolean {
   if (broadcastDate === null || !isValidBroadcastDate(broadcastDate)) return false
   return !readDates.includes(broadcastDate)
+}
+
+/** 已经接进某天播报的一条更新。 */
+export interface AppendedEntry {
+  name: string
+  to: string
+  at: string
+}
+
+/** 记录"哪些更新已经写进播报"的索引文件路径。 */
+function entriesPath(): string {
+  return join(ensureDir(), '_entries.json')
+}
+
+/** 读出全部索引；文件损坏时当作空的，不阻塞播报。 */
+function readAppendedIndex(): Record<string, AppendedEntry[]> {
+  try {
+    const parsed = JSON.parse(readFileSync(entriesPath(), 'utf8')) as unknown
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, AppendedEntry[]>
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 列出某天已经写进播报的条目。
+ * @param date - 日期。
+ * @returns 条目列表；没有时为空数组。
+ */
+export function listAppended(date: string): AppendedEntry[] {
+  const list = readAppendedIndex()[date]
+  return Array.isArray(list) ? list : []
+}
+
+/**
+ * 记下某条更新已写进当天播报，避免同一条被模型写两次。
+ * @param date - 日期。
+ * @param name - 包名。
+ * @param to - 目标版本。
+ */
+export function markAppended(date: string, name: string, to: string): void {
+  const index = readAppendedIndex()
+  const list = Array.isArray(index[date]) ? index[date] : []
+  if (list.some(item => item.name === name && item.to === to)) return
+  index[date] = [...list, { name, to, at: new Date().toISOString() }]
+  writeFileSync(entriesPath(), JSON.stringify(index, null, 2) + '\n', 'utf8')
+}
+
+/**
+ * 删除某天的一个播报文件；用于"当日无更新"占位让位给真正的播报。
+ * @param date - 日期。
+ * @param filename - 文件名。
+ */
+export function removeBroadcast(date: string, filename: string): void {
+  if (!isValidBroadcastDate(date)) return
+  if (filename.includes('/') || filename.includes('\\') || filename.includes('..')) return
+  try {
+    unlinkSync(join(broadcastDir(), monthOf(date), filename))
+  } catch {
+    // 文件本来就不存在：什么都不用做。
+  }
 }

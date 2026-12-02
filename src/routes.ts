@@ -77,6 +77,10 @@ export interface RouteDeps {
   logs: () => Promise<string[]>
   /** 列出宿主当前可用的模型提供商与模型。 */
   models: () => Promise<ProviderCatalog[]>
+  /** 用当前配置试调一次模型，返回流块摘要（诊断用）。 */
+  probeLlm?: (options?: { provider?: string; model?: string; reasoningEffort?: string; omitReasoning?: boolean }) => Promise<unknown>
+  /** 立即生成某天（缺省今天）的播报。 */
+  generateBroadcast?: (date?: string) => Promise<{ ok: boolean; filename: string | null; reason?: string }>
   /** 更新配置；取值规则由配置 store 统一校验。 */
   setConfig: (patch: unknown) => void
 }
@@ -227,6 +231,26 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   })
   get('logs', async () => ({ lines: await deps.logs() }))
   get('models', async () => ({ providers: await deps.models() }))
+  get('llm-probe', async query => {
+    if (deps.probeLlm === undefined) return { ok: false, error: '没有接入模型服务', chunks: [] }
+    /** 查询参数优先，便于排查时换模型/换思考强度试同一通道。 */
+    const pick = (key: string): string | undefined => {
+      const value = query.get(key)
+      return value === null || value === '' ? undefined : value
+    }
+    return await deps.probeLlm({
+      provider: pick('provider'),
+      model: pick('model'),
+      reasoningEffort: pick('reasoningEffort'),
+      omitReasoning: query.get('noreasoning') === '1',
+    })
+  })
+  post('broadcast-generate', async body => {
+    const raw = typeof body.date === 'string' && body.date !== '' ? body.date : undefined
+    if (raw !== undefined && !isValidBroadcastDate(raw)) return { ok: false, filename: null, reason: '日期格式不对' }
+    if (deps.generateBroadcast === undefined) return { ok: false, filename: null, reason: '没有接入播报生成' }
+    return await deps.generateBroadcast(raw)
+  })
   post('config', async body => {
     // 如果前端回传了脱敏占位符，保留原密钥而不覆盖。
     const cleaned = { ...body }

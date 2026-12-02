@@ -7,7 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ConfigStore } from './config.ts'
 import { UpdaterState } from './state.ts'
-import { lastAttemptAt } from './history.ts'
+import { lastAttemptAt, markEffective } from './history.ts'
 import type { HistoryEntry } from './history.ts'
 import { pruneHistory } from './history-prune.ts'
 import { rollbackOptions } from './rollback-plan.ts'
@@ -16,16 +16,20 @@ import { mountRoutes } from './routes.ts'
 import { baseUrl, setMarketPort } from './market.ts'
 import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
 import { createDeferredQueue } from './deferred.ts'
-import { collectNotes, generateWithRetry, backfillPending, successesOn } from './broadcast-scheduler.ts'
+import { generateWithRetry, backfillPending, successesOn } from './broadcast-scheduler.ts'
+import type { GenerateResult } from './broadcast-scheduler.ts'
 import { createChangelogClient, describeChangelog } from './changelog.ts'
 import {
   writeBroadcast, readBroadcast, broadcastExists, listBroadcastDates,
   listPendingDates, markPending, clearPending,
   listReadBroadcastDates, markBroadcastRead, shouldPushBroadcast,
+  markAppended,
 } from './broadcast-file.ts'
+
 import { createDailyBroadcast } from './daily-broadcast.ts'
-import { createLlmClient, createCustomLlmClient, findLlmService, listModelProviders } from './llm.ts'
+import { createLlmClient, createCustomLlmClient, findLlmService, listModelProviders, probeLlm } from './llm.ts'
 import type { LlmClient } from './broadcast.ts'
+import { createBroadcastSync } from './broadcast-sync.ts'
 import { schedule } from './restart-machine.ts'
 import { createRestartResume } from './resume-restart.ts'
 import { createAdapters } from './adapters.ts'
@@ -55,7 +59,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const adapters = createAdapters()
   // 宿主进程的启动时刻：早于它写下的"重启后生效"提示，说明那次重启已经发生过。
   const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
-  const changelog = createChangelogClient(baseUrl)
+  const changelog = createChangelogClient()
   // 一份待办一个存储实例：排队文件与重启文件共用同一套读写。
   const pendingStore = createDeferredStore(PENDING_FILE)
   const restartStore = createDeferredStore(RESTART_FILE)
@@ -105,7 +109,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       if (result.halted === true) {
         return { ok: done > 0, done, message: result.message }
       }
-      if (result.ok) done += 1
+      if (result.ok) {
+        done += 1
+        void syncTodayBroadcast()
+      }
     }
     return { ok: true, done }
   }
@@ -152,23 +159,78 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     write: writeBroadcast, markPending, listPending: listPendingDates, clearPending: daily.markDone,
   }
 
-  /** 生成当天播报。 */
-  const generateToday = async (): Promise<{ ok: boolean; filename: string | null }> => {
+  /** 生成某一天的播报（缺省今天），失败会记为待补写。 */
+  const generateForDate = async (date: string): Promise<{ ok: boolean; filename: string | null; reason?: string }> => {
     const llm = llmFor()
-    if (llm === null) return { ok: false, filename: null }
-    const date = daily.today()
+    if (llm === null) return { ok: false, filename: null, reason: '没有可用的模型服务' }
     const updates = successesOn(state.history, date)
-    // 先抓真实的提交说明：没有它，模型只能编造"改了什么"。
-    const notes = await collectNotes(changelog, updates)
+    // 先抓真实的说明：没有它，模型只能编造"改了什么"。
+    const notes: Record<string, string[]> = {}
+    const sources: Record<string, string> = {}
+    for (const update of updates) {
+      const found = await changelog.fetch(update.name, update.to, update.from)
+      notes[update.name] = describeChangelog(found)
+      sources[update.name] = found.kind
+    }
     const result = await generateWithRetry(llm, broadcastStore, {
-      date, updates, notes,
+      date, updates, notes, sources,
       total: state.snapshot.total,
       generatedAt: state.config.broadcastTime,
       modelLabel: modelLabel(),
     })
-    if (result.ok) logInfo(`播报已写入：${result.filename ?? date}`)
-    else logInfo(`播报生成失败（${date}）：${result.reason ?? '原因未知'}，已记为待补写`)
-    return { ok: result.ok, filename: result.filename }
+    if (result.ok) {
+      logInfo(`播报已写入：${result.filename ?? date}`)
+      for (const update of updates) {
+        if (update.needsRestart !== true) markAppended(date, update.name, update.to)
+      }
+    } else logInfo(`播报生成失败（${date}）：${result.reason ?? '原因未知'}，已记为待补写`)
+    return result
+  }
+
+  /** 增量播报：每次更新成功后追加一条；到点收尾写「当日无更新」。实现见 broadcast-sync.ts。 */
+  const broadcastSync = createBroadcastSync({
+    history: () => state.history,
+    today: () => daily.today(),
+    config: () => state.config,
+    llm: llmFor,
+    modelLabel,
+    changelog,
+    log: logInfo,
+  })
+  const syncTodayBroadcast = async (): Promise<void> => broadcastSync.sync()
+  const closeDayIfDue = (): void => broadcastSync.closeDay()
+
+
+  /** 补写待办写之前先抓一次提交说明：所有待补日期共用，别一天抓一遍。 */
+  const notesForHistory = async (): Promise<Record<string, string[]>> => {
+    const notes: Record<string, string[]> = {}
+    for (const update of state.history) {
+      if (update.result === 'succeeded' && update.note !== '回退' && notes[update.name] === undefined) {
+        notes[update.name] = describeChangelog(await changelog.fetch(update.name, update.to, update.from))
+      }
+    }
+    return notes
+  }
+
+  /** 补写全部待补日期；待补写只记录了日期，输入按当天历史现拼。 */
+  const backfillAll = async (llm: LlmClient): Promise<GenerateResult[]> => {
+    const notes = await notesForHistory()
+    return await backfillPending(llm, broadcastStore, (date) => ({
+      date,
+      updates: successesOn(state.history, date),
+      notes,
+      total: state.snapshot.total,
+      generatedAt: state.config.broadcastTime,
+      modelLabel: modelLabel(),
+    }))
+  }
+
+  /** 把补写结果写进日志；成功几天、失败几天、为什么失败。 */
+  const logBackfill = (filled: GenerateResult[]): void => {
+    const failed = filled.filter(item => !item.ok)
+    logInfo(`播报补写：成功 ${filled.length - failed.length} 天，仍失败 ${failed.length} 天${
+      failed.length > 0 ? `（${failed.map(item => item.reason ?? '原因未知').join('；')}）` : ''
+    }`)
   }
 
   /**
@@ -241,6 +303,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           if (result.needsRestart === true && state.config.allowRestart) {
             void resumeLastRestart(false).catch((error: unknown) => { logError('restart-trigger', error) })
           }
+          void syncTodayBroadcast()
           return result
         },
         updateAll: runUpdateAll,
@@ -268,6 +331,22 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         },
         logs: async () => readLogTail(200),
         models: async () => await listModelProviders(findLlmService(ctx)),
+        probeLlm: async (override) => {
+          const configured = override?.provider === undefined && state.config.broadcastProvider === 'custom'
+          if (configured) {
+            return { ok: false, error: '自定义接口不走宿主的试调通道，请直接生成一次播报验证', chunks: [] }
+          }
+          const service = findLlmService(ctx)
+          if (service === null) return { ok: false, error: '没有找到 DSH 的模型服务', chunks: [] }
+          return await probeLlm(service, {
+            provider: override?.provider ?? state.config.broadcastProvider,
+            model: override?.model ?? state.config.broadcastModel,
+            reasoningEffort: override?.omitReasoning === true
+              ? undefined
+              : override?.reasoningEffort ?? state.config.broadcastReasoningEffort,
+          })
+        },
+        generateBroadcast: async (date) => await generateForDate(date ?? daily.today()),
         setConfig: (patch) => {
           const prevInterval = state.config.checkIntervalSeconds
           const next = configStore.patch(patch)
@@ -339,15 +418,30 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       }
     }
 
+    /**
+     * 重启之后，把重启前写下的「重启 DSH 后生效」落实成「已生效」并写回磁盘。
+     * 只改显示不够：播报要靠它判断这条更新是不是真的生效了。
+     */
+    const markEffectiveNow = async (): Promise<void> => {
+      const next = markEffective(state.history, bootStartedAt)
+      if (!next.some((entry, index) => entry !== state.history[index])) return
+      state.setHistory(next)
+      await adapters.history.replace(next)
+    }
+
     let ticking = false
     const tickOnce = async (): Promise<void> => {
       try {
         await pruneIfDue()
+        // 放在时段判断之前：半夜重启完成的更新，早上开 DSH 时也要立刻改口。
+        await markEffectiveNow()
         if (!inActiveWindow(state.config.activeWindow)) return
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
         // 重启待办常常卡在"等会话结束"：每轮都再看一眼，不必等下次启动才继续。
         await resumeLastRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
+        // 重启完成、提示改成"已生效"之后，把这次更新写进当天播报。
+        void syncTodayBroadcast()
         const snapshot = await adapters.market.detect()
         // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。
         if (snapshot.error === undefined || snapshot.error === '') {
@@ -366,6 +460,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
             if (result.needsRestart === true && state.config.allowRestart) {
               void resumeLastRestart(false).catch((error: unknown) => { logError('restart-trigger', error) })
             }
+            void syncTodayBroadcast()
             if (result.halted === true) break
           } catch (error) {
             // 单个插件失败不影响后续插件。
@@ -407,28 +502,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       const backfillClient = llmFor()
       if (backfillClient !== null && daily.pendingBackfill().length > 0) {
         try {
-          const notes: Record<string, string[]> = {}
-          for (const update of state.history) {
-            if (update.result === 'succeeded' && update.note !== '回退' && notes[update.name] === undefined) {
-              notes[update.name] = describeChangelog(await changelog.fetch(update.name, update.to))
-            }
-          }
-          const filled = await backfillPending(
-            backfillClient,
-            broadcastStore,
-            (date) => ({
-              date,
-              updates: successesOn(state.history, date),
-              notes,
-              total: state.snapshot.total,
-              generatedAt: state.config.broadcastTime,
-              modelLabel: modelLabel(),
-            }),
-          )
-          const failedFill = filled.filter(item => !item.ok)
-          logInfo(`播报补写：成功 ${filled.length - failedFill.length} 天，仍失败 ${failedFill.length} 天${
-            failedFill.length > 0 ? `（${failedFill.map(item => item.reason ?? '原因未知').join('；')}）` : ''
-          }`)
+          logBackfill(await backfillAll(backfillClient))
         } catch (error) {
           logError('broadcast-backfill', error)
         }
@@ -442,8 +516,30 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       scheduleNext()
     })
 
+    // 待补写不能只在启动时试一次：启动瞬间模型服务常常还没就绪，失败后隔一段时间再试。
+    let backfillTries = 0
+    let lastBackfillAt = Date.now()
+    const retryBackfill = async (): Promise<void> => {
+      if (backfillTries >= 3) return
+      if (daily.pendingBackfill().length === 0) return
+      const client = llmFor()
+      if (client === null) return
+      backfillTries += 1
+      try {
+        logBackfill(await backfillAll(client))
+      } catch (error) {
+        logError('broadcast-backfill-retry', error)
+      }
+    }
+
     // 排队项不会主动通知我们：有登记时每分钟看一眼，装完立刻落历史、放行后续更新。
-    const pendingTimer = setInterval(() => { void settlePending() }, 60_000)
+    const pendingTimer = setInterval(() => {
+      void settlePending()
+      if (Date.now() - lastBackfillAt >= 10 * 60_000) {
+        lastBackfillAt = Date.now()
+        void retryBackfill()
+      }
+    }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null
@@ -453,18 +549,16 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   }, 'dsh-plugin-updater: scheduler')
 
   ctx.effect(() => {
-    /** 「今天该不该写」由 daily-broadcast 判定；这里只按时触发，启动时已过点且没写同样会写。 */
-    const maybeGenerateToday = async (): Promise<void> => {
-      try {
-        if (!daily.shouldRun()) return
-        await generateToday()
-      } catch {
-        // 生成失败交给 generateWithRetry 的待补写机制，不向外抛。
-      }
+    /**
+     * 播报不再固定在某个时刻生成：每次更新成功后立即追加一条。
+     * 这里每分钟做两件事：把还没写进播报的更新补上；到点还没有播报文件时写"当日无更新"。
+     */
+    const run = (): void => {
+      void syncTodayBroadcast()
+      closeDayIfDue()
     }
-
-    void maybeGenerateToday()
-    const timer = setInterval(() => { void maybeGenerateToday() }, 60_000)
+    run()
+    const timer = setInterval(run, 60_000)
     return () => { clearInterval(timer) }
   }, 'dsh-plugin-updater: broadcast')
 }

@@ -103,3 +103,23 @@ export async function patchConfig(patch: Partial<UpdaterConfig>): Promise<{ ok: 
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
   })
 }
+
+/** 试调一次模型：返回正文或失败原因，附带收到的流块类型（诊断用）。 */
+export interface LlmProbeResponse {
+  ok: boolean
+  text?: string
+  error?: string
+  chunks?: Array<{ type: string; length: number }>
+}
+
+export async function probeLlm(): Promise<LlmProbeResponse> {
+  return await request<LlmProbeResponse>('llm-probe')
+}
+
+/** 立即生成某天（缺省今天）的播报。 */
+export async function generateBroadcast(date?: string): Promise<{ ok: boolean; filename: string | null; reason?: string }> {
+  return await request('broadcast-generate', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(date === undefined ? {} : { date }),
+  })
+}

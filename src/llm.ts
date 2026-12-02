@@ -14,6 +14,10 @@ import type { LlmClient } from './broadcast.ts'
 export interface ModelInfo {
   id: string
   name: string
+  /** 该模型声明支持的思考强度；拿不到时省略。 */
+  efforts?: string[]
+  /** 该模型的默认思考强度；省略表示沿用提供商默认。 */
+  defaultEffort?: string
 }
 
 /** 一个提供商和它可选的模型。 */
@@ -44,6 +48,21 @@ function chunkText(chunk: unknown): string {
   return ''
 }
 
+/** 把终止块的原因说清楚：宿主的 reason 是对象（{kind, failure}），不是字符串。 */
+export function describeFinish(chunk: unknown): string {
+  const reason = (chunk as { reason?: unknown } | null)?.reason
+  if (reason === null || reason === undefined) return '无'
+  if (typeof reason === 'string') return reason
+  const record = reason as { kind?: unknown; failure?: { message?: unknown; code?: unknown } }
+  const kind = typeof record.kind === 'string' ? record.kind : '未知'
+  const failure = record.failure
+  if (failure === undefined || failure === null || typeof failure !== 'object') return kind
+  const message = typeof failure.message === 'string' ? failure.message : ''
+  const code = typeof failure.code === 'string' && failure.code !== '' ? `code=${failure.code}` : ''
+  const detail = [message, code].filter(item => item !== '').join('，')
+  return detail === '' ? kind : `${kind}：${detail}`
+}
+
 /** 安全读取一个属性：宿主 getter 抛错时返回 undefined。 */
 function safeGet(owner: unknown, key: string): unknown {
   if (owner === null || owner === undefined) return undefined
@@ -67,30 +86,99 @@ function looksLikeLlm(value: unknown): value is LlmService {
  */
 export function createLlmClient(
   service: LlmService,
-  options: { provider?: string; model?: string; reasoningEffort?: string },
+  options: { provider?: string; model?: string; reasoningEffort?: string; trace?: (chunk: unknown) => void },
 ): LlmClient {
+  /** 发一次请求并收齐流；思考强度按传入值走。 */
+  const attempt = async (prompt: string, withEffort: boolean): Promise<{ body: string; finish: string; received: number }> => {
+    const parts: string[] = []
+    let finish = ''
+    let received = 0
+    for await (const chunk of service.stream({
+      ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
+      ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
+      ...(withEffort && options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
+      // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
+    })) {
+      received += 1
+      options.trace?.(chunk)
+      if ((chunk as { type?: unknown } | null)?.type === 'finish') finish = describeFinish(chunk)
+      parts.push(chunkText(chunk))
+    }
+    return { body: parts.join(''), finish, received }
+  }
   return {
     async complete(prompt: string): Promise<string> {
-      const parts: string[] = []
-      let finish = ''
-      for await (const chunk of service.stream({
-        ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
-        ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
-        ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-        // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
-      })) {
-        if ((chunk as { type?: unknown } | null)?.type === 'finish') {
-          const reason = (chunk as { reason?: unknown }).reason
-          finish = typeof reason === 'string' ? reason : ''
-        }
-        parts.push(chunkText(chunk))
+      let result = await attempt(prompt, options.reasoningEffort !== undefined)
+      // 不少模型只支持部分思考强度（例如 workbuddy 的 hy4flash-free 只认 high），
+      // 传 low 会被适配器直接拒绝并回一个空的终止块；去掉强度再试一次即可正常出文。
+      if (result.body.trim() === '' && options.reasoningEffort !== undefined
+        && /UNSUPPORTED_REASONING_EFFORT|reasoning effort/i.test(result.finish)) {
+        result = await attempt(prompt, false)
       }
-      const body = parts.join('')
-      // 空结果最常见的原因是调用参数不对，把 finish 原因带出去才查得动。
-      if (body.trim() === '') throw new Error(`模型返回空内容（finish: ${finish === '' ? '无' : finish}）`)
-      return body
+      // 空结果最常见的原因是调用参数不对，把 finish 原因与收到几块带出去才查得动。
+      if (result.body.trim() === '') {
+        throw new Error(`模型返回空内容（finish: ${result.finish === '' ? '无' : result.finish}，收到 ${result.received} 块）`)
+      }
+      return result.body
     },
+  }
+}
+
+/** 一次试调模型拿到的流块摘要。 */
+export interface LlmProbeResult {
+  ok: boolean
+  /** 模型回复的正文；失败时没有。 */
+  text?: string
+  /** 失败原因。 */
+  error?: string
+  /** 收到的每个流块的类型、文本长度与终止块的失败原因。 */
+  chunks: Array<{ type: string; length: number; reason?: string }>
+}
+
+/**
+ * 用当前配置试调一次模型，并把收到的流块摘要带回来。
+ *
+ * 播报连续几天只记「模型返回空内容」，查不动；这里把流块类型与 finish 原因暴露出来，
+ * 设置页的「测试模型」也用它。
+ * @param service - 宿主模型服务。
+ * @param options - 提供商、模型、思考强度。
+ * @param prompt - 试调用的话；越短越省。
+ * @param timeoutMs - 超时时间。
+ * @returns 试调结果。
+ */
+export async function probeLlm(
+  service: LlmService,
+  options: { provider?: string; model?: string; reasoningEffort?: string },
+  prompt = '只回复两个字：可用',
+  timeoutMs = 30_000,
+): Promise<LlmProbeResult> {
+  const chunks: Array<{ type: string; length: number; reason?: string }> = []
+  const client = createLlmClient(service, {
+    ...options,
+    trace: (chunk) => {
+      const type = typeof (chunk as { type?: unknown } | null)?.type === 'string'
+        ? String((chunk as { type: string }).type)
+        : typeof chunk
+      chunks.push(type === 'finish'
+        ? { type, length: chunkText(chunk).length, reason: describeFinish(chunk) }
+        : { type, length: chunkText(chunk).length })
+    },
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<{ ok: false; error: string }>(resolve => {
+    timer = setTimeout(() => { resolve({ ok: false, error: `模型在 ${Math.round(timeoutMs / 1000)} 秒内没有返回` }) }, timeoutMs)
+    timer.unref?.()
+  })
+  const call = client.complete(prompt).then(
+    text => ({ ok: true as const, text }),
+    (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }),
+  )
+  try {
+    const result = await Promise.race([call, timeout])
+    return { ...result, chunks }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -171,7 +259,21 @@ export async function listModelProviders(service: LlmService | null): Promise<Pr
         const m = model as UnknownRecord
         const mid = typeof m.id === 'string' ? m.id : ''
         if (mid === '') continue
-        models.push({ id: mid, name: pickName(m, ['name', 'displayName'], mid) })
+        // 思考强度按模型逐个声明（例如 workbuddy 的 hy4flash-free 只认 high），
+        // 只有 resolveModel 才带这份信息，拿不到就不显示、不干预。
+        const resolved = await invoke('resolveModel', id, mid)
+        const reasoning = (resolved as UnknownRecord | null | undefined)?.reasoning as UnknownRecord | undefined
+        const rawEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : []
+        const efforts = rawEfforts
+          .map(effort => (effort as UnknownRecord | null)?.id)
+          .filter((effort): effort is string => typeof effort === 'string' && effort !== '')
+        const defaultEffort = typeof reasoning?.defaultEffort === 'string' ? reasoning.defaultEffort : undefined
+        models.push({
+          id: mid,
+          name: pickName(m, ['name', 'displayName'], mid),
+          ...(efforts.length > 0 ? { efforts } : {}),
+          ...(defaultEffort === undefined ? {} : { defaultEffort }),
+        })
       }
     }
     catalog.push({ id, name: pickName(record, ['name', 'displayName'], id), models })
