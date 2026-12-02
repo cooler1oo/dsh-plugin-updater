@@ -143,6 +143,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     }
 
     let ticking = false
+    // 上一次因为重启待办而暂停时记下的 key，避免每 30 秒刷同一条日志。
+    let pausedFor: string | null = null
     const tickOnce = async (): Promise<void> => {
       try {
         await pruneIfDue()
@@ -158,6 +160,18 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           state.setSnapshot({ ...state.snapshot, checkedAt: snapshot.checkedAt, error: snapshot.error })
         }
         if (!state.config.autoUpdate) return
+        // 有重启待办时不再自动更新别的插件：待办可能因为在等会话结束而迟迟不执行，
+        // 若这时继续装下一个，会变成「每 30 秒装一个、一个也没生效」的风暴。
+        const pendingRestart = await coordinator.restartPending()
+        if (pendingRestart !== null) {
+          const pendingKey = `${pendingRestart.packageName}@${pendingRestart.target}`
+          if (pausedFor !== pendingKey) {
+            pausedFor = pendingKey
+            logInfo(`有重启待办 ${pendingKey}，暂停自动更新其它插件，等重启完成后再继续`)
+          }
+          return
+        }
+        pausedFor = null
         for (const item of snapshot.items) {
           if (item.target === null) continue
           const last = historyRepo.lastAttemptAt(item.name, item.target)

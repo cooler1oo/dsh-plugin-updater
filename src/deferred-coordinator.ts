@@ -40,6 +40,8 @@ export interface DeferredCoordinator {
   advanceRestart(waitForReady?: boolean): Promise<void>
   /** 更新完成后统一判断是否触发重启推进。 */
   onUpdateResult(result: { needsRestart?: boolean }): void
+  /** 当前是否有重启待办；有则自动更新必须让路，否则待办没执行时会把别的插件也装一遍。 */
+  restartPending(): Promise<{ packageName: string; target: string } | null>
 }
 
 /**
@@ -160,6 +162,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (result.needsRestart === true && state.config.allowRestart) {
         void advanceRestart(false).catch((error: unknown) => { reportError('restart-trigger', error) })
       }
+    },
+    restartPending() {
+      return stores.restart.load()
     },
   }
 }
