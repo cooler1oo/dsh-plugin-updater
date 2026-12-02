@@ -1,8 +1,8 @@
 /** 运行期状态 UpdaterState 的单元测试（调用生产代码）。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 
 test('初始快照为空列表且计数为零', () => {
   const state = new UpdaterState(DEFAULT_CONFIG)
