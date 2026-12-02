@@ -14,15 +14,18 @@ import { fileURLToPath } from 'node:url'
 
 process.env.DSH_PLUGIN_DATA_DIR = mkdtempSync(join(tmpdir(), 'updater-e2e-'))
 
-const { UpdaterState } = await import('../lib/test/state.js')
-const { ConfigStore } = await import('../lib/test/config.js')
-const { createRunUpdate } = await import('../lib/test/update-flow.js')
-const { createDeferredStore, createHistoryStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/state-file.js')
-const { createHistoryRepository } = await import('../lib/test/history.js')
-const { createRollbackController } = await import('../lib/test/rollback.js')
-const { createDeferredCoordinator } = await import('../lib/test/deferred-coordinator.js')
-const { createUpdateScheduler } = await import('../lib/test/scheduler.js')
-const { mountRoutes } = await import('../lib/test/routes.js')
+const { UpdaterState } = await import('../lib/test/domain/state.js')
+const { ConfigStore } = await import('../lib/test/infra/config-store.js')
+const { createRunUpdate } = await import('../lib/test/app/update-flow.js')
+const { createDeferredStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/infra/deferred-store.js')
+const { createHistoryStore } = await import('../lib/test/infra/history-store.js')
+const { createHistoryRepository } = await import('../lib/test/domain/history.js')
+const { createRollbackController } = await import('../lib/test/app/rollback.js')
+const { createDeferredQueue } = await import('../lib/test/domain/deferred.js')
+const { schedule } = await import('../lib/test/domain/restart-machine.js')
+const { createDeferredCoordinator } = await import('../lib/test/app/deferred-coordinator.js')
+const { createUpdateScheduler } = await import('../lib/test/app/scheduler.js')
+const { mountRoutes } = await import('../lib/test/app/routes.js')
 
 const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
 const harnessEntry = fileURLToPath(new URL('./e2e-harness.js', import.meta.url))
@@ -103,28 +106,33 @@ const historyRepo = createHistoryRepository(createHistoryStore())
 await historyRepo.load()
 
 const adapters = { market, pnpm, profile: profileFile, history: historyRepo }
-const coordinator = createDeferredCoordinator({
-  adapters,
-  history: historyRepo,
-  state,
-  stores: { pending: pendingStore, restart: restartStore },
-  bootStartedAt: () => bootStartedAt,
-  log: (message) => { events.push('log:' + message) },
+const deferredQueue = createDeferredQueue({
+  drain: pendingStore,
+  restart: { register: (pkgName, target, mode) => schedule(restartStore, pkgName, target, mode) },
 })
 const rollback = createRollbackController({
   market,
   pnpm,
   history: historyRepo,
-  deferred: coordinator.queue,
+  deferred: deferredQueue,
 })
 const runUpdate = createRunUpdate({
   state,
   ...adapters,
-  deferred: coordinator.queue,
+  deferred: deferredQueue,
   rollback,
   log: (message) => { events.push('log:' + message) },
 })
-coordinator.bindRunUpdate(runUpdate)
+const coordinator = createDeferredCoordinator({
+  adapters,
+  history: historyRepo,
+  state,
+  stores: { pending: pendingStore, restart: restartStore },
+  queue: deferredQueue,
+  runUpdate,
+  bootStartedAt: () => bootStartedAt,
+  log: (message) => { events.push('log:' + message) },
+})
 
 const scheduler = createUpdateScheduler({
   state,
