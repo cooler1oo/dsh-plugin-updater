@@ -5,8 +5,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { updateOne, statusOf, describeWait } from '../lib/test/updater.js'
-import { appendEntry, createMemoryStore } from '../lib/test/history.js'
+import { updateOne, statusOf, describeWait } from '../lib/test/app/updater.js'
+import { appendEntry, createMemoryStore } from '../lib/test/domain/history.js'
 
 const item = { name: 'pkg', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
 
