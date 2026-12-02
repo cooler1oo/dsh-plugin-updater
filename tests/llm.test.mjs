@@ -76,6 +76,29 @@ test('试调把异常原因原样带回', async () => {
   assert.match(result.error, /provider route missing/)
 })
 
+test('思考强度不被模型接受时去掉强度重试一次', async () => {
+  const calls = []
+  const service = {
+    stream(options) {
+      calls.push(options)
+      const chunks = options.reasoningEffort === undefined
+        ? [{ type: 'text-delta', index: 0, text: '可用' }, { type: 'finish', reason: { kind: 'stop' } }]
+        : [{
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: { message: 'provider "workbuddy" model "hy4flash-free" does not support reasoning effort "low"', code: 'UNSUPPORTED_REASONING_EFFORT' },
+          },
+        }]
+      return (async function* () { for (const chunk of chunks) yield chunk })()
+    },
+  }
+  const text = await createLlmClient(service, { provider: 'workbuddy', model: 'hy4flash-free', reasoningEffort: 'low' }).complete('x')
+  assert.equal(text, '可用')
+  assert.equal(calls.length, 2, '第一次带强度失败后要去掉强度重试')
+  assert.equal(calls[1].reasoningEffort, undefined)
+})
+
 test('模型没输出正文时抛出带 finish 原因的错误', async () => {
   await assert.rejects(
     () => createLlmClient(fakeService([{ type: 'finish', reason: 'length' }]), {}).complete('x'),

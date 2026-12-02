@@ -84,29 +84,39 @@ export function createLlmClient(
   service: LlmService,
   options: { provider?: string; model?: string; reasoningEffort?: string; trace?: (chunk: unknown) => void },
 ): LlmClient {
+  /** 发一次请求并收齐流；思考强度按传入值走。 */
+  const attempt = async (prompt: string, withEffort: boolean): Promise<{ body: string; finish: string; received: number }> => {
+    const parts: string[] = []
+    let finish = ''
+    let received = 0
+    for await (const chunk of service.stream({
+      ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
+      ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
+      ...(withEffort && options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
+      // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
+    })) {
+      received += 1
+      options.trace?.(chunk)
+      if ((chunk as { type?: unknown } | null)?.type === 'finish') finish = describeFinish(chunk)
+      parts.push(chunkText(chunk))
+    }
+    return { body: parts.join(''), finish, received }
+  }
   return {
     async complete(prompt: string): Promise<string> {
-      const parts: string[] = []
-      let finish = ''
-      let received = 0
-      for await (const chunk of service.stream({
-        ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
-        ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
-        ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-        // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
-      })) {
-        received += 1
-        options.trace?.(chunk)
-        if ((chunk as { type?: unknown } | null)?.type === 'finish') finish = describeFinish(chunk)
-        parts.push(chunkText(chunk))
+      let result = await attempt(prompt, options.reasoningEffort !== undefined)
+      // 不少模型只支持部分思考强度（例如 workbuddy 的 hy4flash-free 只认 high），
+      // 传 low 会被适配器直接拒绝并回一个空的终止块；去掉强度再试一次即可正常出文。
+      if (result.body.trim() === '' && options.reasoningEffort !== undefined
+        && /UNSUPPORTED_REASONING_EFFORT|reasoning effort/i.test(result.finish)) {
+        result = await attempt(prompt, false)
       }
-      const body = parts.join('')
       // 空结果最常见的原因是调用参数不对，把 finish 原因与收到几块带出去才查得动。
-      if (body.trim() === '') {
-        throw new Error(`模型返回空内容（finish: ${finish === '' ? '无' : finish}，收到 ${received} 块）`)
+      if (result.body.trim() === '') {
+        throw new Error(`模型返回空内容（finish: ${result.finish === '' ? '无' : result.finish}，收到 ${result.received} 块）`)
       }
-      return body
+      return result.body
     },
   }
 }
