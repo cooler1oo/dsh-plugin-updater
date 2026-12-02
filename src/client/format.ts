@@ -44,13 +44,3 @@ export function formatLogLine(line: string): string {
   if (Number.isNaN(at.getTime())) return line
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` + line.slice(iso.length)
 }
-
-/** 播报日期：`YYYY-MM-DD` 转成 `2026年12月1日`；已是中文日期时原样返回。 */
-export function formatLocalDate(date: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
-  const year = match?.[1]
-  const month = match?.[2]
-  const day = match?.[3]
-  if (year === undefined || month === undefined || day === undefined) return date
-  return `${year}年${Number(month)}月${Number(day)}日`
-}

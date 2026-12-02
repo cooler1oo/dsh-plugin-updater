@@ -1,10 +1,16 @@
-/** 更新说明（releases.atom 与 npm 仓库解析）的单元测试。 */
+/** 更新说明（releases.atom、区间筛选、网络兜底与前端 API 参数透传）的单元测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseReleases, pickReleases, repoFromPackage, createChangelogClient } from '../lib/test/changelog.js'
+import { fetchChangelog } from '../lib/test/client-api.js'
 
 const SAMPLE_ATOM = `<?xml version="1.0" encoding="UTF-8"?>
 <feed>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.5.3</id>
+    <title>v1.5.3</title>
+    <content type="html">&lt;p&gt;未来版本&lt;/p&gt;</content>
+  </entry>
   <entry>
     <id>tag:github.com,2008:Repository/1/v1.5.2</id>
     <title>v1.5.2</title>
@@ -24,17 +30,24 @@ const SAMPLE_ATOM = `<?xml version="1.0" encoding="UTF-8"?>
 
 test('parseReleases 解析 tag、标题并解码清理 HTML', () => {
   const notes = parseReleases(SAMPLE_ATOM)
-  assert.equal(notes.length, 3)
-  assert.equal(notes[0].tag, 'v1.5.2')
-  assert.equal(notes[0].body, '修复 & 优化')
-  assert.equal(notes[1].body, '新增功能 A')
+  assert.equal(notes.length, 4)
+  assert.equal(notes[1].tag, 'v1.5.2')
+  assert.equal(notes[1].body, '修复 & 优化')
+  assert.equal(notes[2].body, '新增功能 A')
 })
 
-test('pickReleases 只挑出 (from, to] 区间内的版本说明', () => {
+test('pickReleases 只挑出 (from, to] 区间内的版本说明，排除 <=from 与 >to', () => {
   const notes = parseReleases(SAMPLE_ATOM)
   const picked = pickReleases(notes, '1.5.0', '1.5.2')
   assert.deepEqual(picked.map(n => n.tag), ['v1.5.2', 'v1.5.1'])
+  // 支持带 v 前缀的版本号
+  assert.deepEqual(pickReleases(notes, 'v1.5.1', 'v1.5.2').map(n => n.tag), ['v1.5.2'])
+  // 同版本区间为空
   assert.deepEqual(pickReleases(notes, '1.5.2', '1.5.2'), [])
+  // 缺少目标版本时返回空
+  assert.deepEqual(pickReleases(notes, '1.5.0', ''), [])
+  // 缺少 from 时返回 <=to 的版本
+  assert.deepEqual(pickReleases(notes, undefined, '1.5.1').map(n => n.tag), ['v1.5.1', 'v1.5.0'])
 })
 
 test('repoFromPackage 从 repository / homepage / bugs 提取 owner/repo', () => {
@@ -59,17 +72,52 @@ test('createChangelogClient 通过注入的 registryOf 与 fetchText 拉取发�
   })
   const first = await client.fetch('demo-pkg', '1.5.2', '1.5.0')
   assert.equal(first.kind, 'releases')
-  assert.equal(first.releases.length, 2)
-  await client.fetch('demo-pkg', '1.5.1', '1.5.0')
+  assert.deepEqual(first.releases.map(r => r.tag), ['v1.5.2', 'v1.5.1'])
+  const second = await client.fetch('demo-pkg', '1.5.1', '1.5.0')
+  assert.deepEqual(second.releases.map(r => r.tag), ['v1.5.1'])
   assert.equal(metaCalls, 1, '同一包的仓库地址应被缓存')
 })
 
-test('网络失败时返回 kind=none 而不抛错', async () => {
-  const client = createChangelogClient({
+test('网络失败、无 GitHub 仓库、atom 为空或区间无命中时返回 kind=none 而不抛错', async () => {
+  const errClient = createChangelogClient({
     registryOf: async () => 'https://registry.example',
     fetchText: async () => { throw new Error('network down') },
   })
-  const res = await client.fetch('demo-pkg', '1.5.2')
-  assert.equal(res.kind, 'none')
-  assert.deepEqual(res.releases, [])
+  const resErr = await errClient.fetch('demo-pkg', '1.5.2', '1.5.0')
+  assert.equal(resErr.kind, 'none')
+  assert.deepEqual(resErr.releases, [])
+
+  const noRepoClient = createChangelogClient({
+    registryOf: async () => 'https://registry.example',
+    fetchText: async () => JSON.stringify({ homepage: 'https://example.com' }),
+  })
+  const resNoRepo = await noRepoClient.fetch('demo-pkg', '1.5.2', '1.5.0')
+  assert.equal(resNoRepo.kind, 'none')
+  assert.deepEqual(resNoRepo.releases, [])
+
+  const regFailClient = createChangelogClient({
+    registryOf: async () => { throw new Error('registry read failed') },
+  })
+  const resRegFail = await regFailClient.fetch('demo-pkg', '1.5.2', '1.5.0')
+  assert.equal(resRegFail.kind, 'none')
+  assert.deepEqual(resRegFail.releases, [])
+})
+
+test('client/api fetchChangelog 在提供 from 时拼接 &from=...，为空时省略', async () => {
+  const urls = []
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    urls.push(String(url))
+    return { ok: true, status: 200, json: async () => ({ kind: 'releases', releases: [] }) }
+  }
+  try {
+    await fetchChangelog('@scope/pkg', '1.5.2', '1.5.0')
+    await fetchChangelog('demo', '1.5.2')
+    await fetchChangelog('demo', '1.5.2', '')
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+  assert.equal(urls[0], '/plugins/dsh-plugin-updater/changelog?name=%40scope%2Fpkg&target=1.5.2&from=1.5.0')
+  assert.equal(urls[1], '/plugins/dsh-plugin-updater/changelog?name=demo&target=1.5.2')
+  assert.equal(urls[2], '/plugins/dsh-plugin-updater/changelog?name=demo&target=1.5.2')
 })

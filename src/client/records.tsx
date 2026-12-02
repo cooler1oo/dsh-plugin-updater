@@ -9,6 +9,7 @@ import type { ChangelogResult } from '../changelog.ts'
 import { describeFailure } from '../failure-messages.ts'
 import type { HistoryEntry } from '../history.ts'
 import type { RollbackOption } from '../rollback.ts'
+import { canRollbackEntry } from '../rollback.ts'
 import { fetchChangelog, fetchRollbackVersions, rollbackPlugin } from './api.ts'
 import { dayLabel, formatLocalDateTime, localDayKey } from './format.ts'
 
@@ -134,7 +135,7 @@ export function LiveLog({ entries }: { entries: HistoryEntry[] }): JSX.Element {
   )
 }
 
-/** 一条日志：一行摘要，点开看原因或提交标题。 */
+/** 一条日志：一行摘要，点开看原因或版本发布说明。 */
 function LogEntry({ entry, expanded, onToggle }: {
   entry: HistoryEntry
   expanded: boolean
@@ -144,25 +145,26 @@ function LogEntry({ entry, expanded, onToggle }: {
   const [notesLoading, setNotesLoading] = useState(false)
 
   // 依赖里不能放 notes / notesLoading：setNotesLoading(true) 会触发重跑并执行清理，
-  // 把还在飞的请求标记成失效，结果永远停在「正在读取更新说明…」。
+  // 把还在飞的请求标记成失效，结果永远停在「正在读取发布说明…」。
   useEffect(() => {
     if (!expanded || entry.result !== 'succeeded') return
     let alive = true
     setNotesLoading(true)
-    fetchChangelog(entry.name, entry.to)
+    fetchChangelog(entry.name, entry.to, entry.from)
       .then(result => { if (alive) setNotes(result) })
-      .catch(() => { if (alive) setNotes({ kind: 'none', commits: [] }) })
+      .catch(() => { if (alive) setNotes({ kind: 'none', releases: [] }) })
       .finally(() => { if (alive) setNotesLoading(false) })
     return () => { alive = false }
-  }, [expanded, entry.result, entry.name, entry.to])
+  }, [expanded, entry.result, entry.name, entry.to, entry.from])
 
   const badge = badgeOf(entry.result)
   const from = entry.from === '' ? '?' : entry.from
+  const releases = notes?.releases ?? []
   const summary = entry.result === 'failed'
     ? describeFailure(entry.failure)
     : entry.result === 'succeeded'
-      ? from + ' → ' + entry.to + (notes !== null && notes.commits.length > 0
-        ? '，包含 ' + String(notes.commits.length) + ' 条提交'
+      ? from + ' → ' + entry.to + (releases.length > 0
+        ? '，包含 ' + String(releases.length) + ' 个版本说明'
         : '')
       : entry.note ?? (entry.result === 'deferred' ? '已排队，等条件满足后执行' : '无需更新')
 
@@ -199,18 +201,25 @@ function LogEntry({ entry, expanded, onToggle }: {
             <>
               {entry.note === undefined ? null : <div className="upd-muted">{entry.note}</div>}
               {notesLoading ? (
-                <div className="upd-muted" style={{ marginTop: 6 }}>正在读取更新说明…</div>
-              ) : notes === null || notes.commits.length === 0 ? (
-                <div className="upd-muted" style={{ marginTop: 6 }}>该版本未提供更新说明</div>
+                <div className="upd-muted" style={{ marginTop: 6 }}>正在读取发布说明…</div>
+              ) : releases.length === 0 ? (
+                <div className="upd-muted" style={{ marginTop: 6 }}>该版本未提供发布说明</div>
               ) : (
-                <>
-                  <div style={{ marginTop: 6 }}>
-                    {notes.commits.map((commit, i) => (
-                      <div className="upd-commit" key={commit.sha + String(i)}>{commit.message}</div>
-                    ))}
-                  </div>
-                  <div className="upd-muted" style={{ marginTop: 8 }}>仓库最近提交，可能不完全对应本版本</div>
-                </>
+                <div style={{ marginTop: 6 }}>
+                  {releases.map((release, i) => (
+                    <div className="upd-commit" key={release.tag + String(i)}>
+                      <div>
+                        <b>{release.tag !== '' ? release.tag : release.title}</b>
+                        {release.title !== '' && release.title !== release.tag ? (
+                          <span className="upd-muted"> · {release.title}</span>
+                        ) : null}
+                      </div>
+                      {release.body !== '' ? (
+                        <div className="upd-muted" style={{ marginTop: 3 }}>{release.body}</div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
               )}
             </>
           ) : (
@@ -257,9 +266,9 @@ export function SuccessRecords({ entries, onNotice, onError, onDone }: {
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             {entry.rolledBackAt ? (
               <span className="upd-badge idle">已回退到 {entry.rolledBackTo ?? '旧版本'}</span>
-            ) : (
+            ) : canRollbackEntry(entries, entry) ? (
               <RollbackMenu name={entry.name} onNotice={onNotice} onError={onError} onDone={onDone} />
-            )}
+            ) : null}
           </div>
         </div>
       ))}

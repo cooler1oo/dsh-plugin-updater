@@ -3,6 +3,7 @@ import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdaterConfig } from '../types.ts'
 import type { RollbackOption } from '../rollback.ts'
 import type { ChangelogResult } from '../changelog.ts'
+import type { RestartView } from '../state-file.ts'
 
 /** 状态响应体。 */
 export interface StatusResponse {
@@ -11,8 +12,8 @@ export interface StatusResponse {
   history: HistoryEntry[]
   /** 已排进市场队列、还没落地的更新；没有时为 null。 */
   pending?: { name: string; operationId: string; note: string; since: string } | null
-  /** 必须重启 DSH 才能继续的更新；没有时为 null。 */
-  restart?: { name: string; target: string; attempts: number } | null
+  /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
+  restart?: RestartView | null
 }
 
 /** 请求 JSON。 */
@@ -44,6 +45,16 @@ export async function updateAll(): Promise<{ ok: boolean; done: number; message?
   return await request('update-all', { method: 'POST' })
 }
 
+/** 立即重启 DSH（或重试失败的重启待办）。 */
+export async function restartHost(): Promise<{ ok: boolean; message?: string }> {
+  return await request('restart', { method: 'POST' })
+}
+
+/** 忽略当前待重启或失败的重启待办。 */
+export async function dismissRestart(): Promise<{ ok: boolean; message?: string }> {
+  return await request('restart-dismiss', { method: 'POST' })
+}
+
 /** 回退一个插件；给了版本时退到该版本。 */
 export async function rollbackPlugin(name: string, version?: string): Promise<{ ok: boolean; message?: string }> {
   const body: { name: string; version?: string } = { name }
@@ -58,9 +69,11 @@ export async function fetchRollbackVersions(name: string): Promise<{ options: Ro
   return await request<{ options: RollbackOption[] }>('rollback-versions?name=' + encodeURIComponent(name))
 }
 
-/** 取某插件某版本的更新说明。 */
-export async function fetchChangelog(name: string, target: string): Promise<ChangelogResult> {
-  return await request<ChangelogResult>('changelog?name=' + encodeURIComponent(name) + '&target=' + encodeURIComponent(target))
+/** 取某插件 (from, to] 升级区间的更新说明。 */
+export async function fetchChangelog(name: string, target: string, from?: string): Promise<ChangelogResult> {
+  let query = 'changelog?name=' + encodeURIComponent(name) + '&target=' + encodeURIComponent(target)
+  if (from !== undefined && from !== '') query += '&from=' + encodeURIComponent(from)
+  return await request<ChangelogResult>(query)
 }
 
 /** 读取最近的运行日志。 */

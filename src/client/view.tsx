@@ -6,8 +6,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
+import type { StatusResponse } from './api.ts'
 import {
-  fetchStatus, fetchLogs, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig,
+  fetchStatus, fetchLogs, updatePlugin, updateAll, refresh, patchConfig,
+  restartHost, dismissRestart,
 } from './api.ts'
 import { LiveLog, SuccessRecords } from './records.tsx'
 import { formatLocalDateTime, formatLogLine } from './format.ts'
@@ -32,7 +34,7 @@ export function UpdaterPanel(): JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
-  const [restart, setRestart] = useState<{ name: string; target: string } | null>(null)
+  const [restart, setRestart] = useState<StatusResponse['restart']>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -106,18 +108,35 @@ export function UpdaterPanel(): JSX.Element {
     } finally { setBusy(null) }
   }
 
-  const onRollback = async (name: string): Promise<void> => {
-    const confirmed = window.confirm('确定回退 ' + name + ' 到上一版本吗？已装版本会退回旧版，可能需要重启 DSH 才能生效。')
+  const onRestartNow = async (): Promise<void> => {
+    const confirmed = window.confirm('确定立即重启 DSH 以加载新版本吗？当前正在进行的对话可能会被中断。')
     if (!confirmed) return
-    setBusy(name)
+    setBusy('__restart__')
     setError(null)
     try {
-      const res = await rollbackPlugin(name)
+      const res = await restartHost()
       if (!res.ok) {
-        setError(res.message ?? '回退失败')
+        setError(res.message ?? '重启失败')
         await load(true)
       } else {
-        showNotice(res.message ?? ('已回退 ' + name))
+        showNotice(res.message ?? '正在重启 DSH 加载新版本…')
+        await load(false)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally { setBusy(null) }
+  }
+
+  const onDismissRestart = async (): Promise<void> => {
+    setBusy('__restart__')
+    setError(null)
+    try {
+      const res = await dismissRestart()
+      if (!res.ok) {
+        setError(res.message ?? '忽略失败')
+        await load(true)
+      } else {
+        showNotice(res.message ?? '已忽略重启待办')
         await load(false)
       }
     } catch (cause) {
@@ -136,13 +155,15 @@ export function UpdaterPanel(): JSX.Element {
     } finally { setBusy(null) }
   }
 
-  const onChange = async (patch: Partial<UpdaterConfig>): Promise<void> => {
+  const onChange = async (patch: Partial<UpdaterConfig>): Promise<UpdaterConfig | null> => {
     try {
       const res = await patchConfig(patch)
       setConfig(res.config)
       setError(null)
+      return res.config
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
+      return null
     }
   }
 
@@ -190,15 +211,14 @@ export function UpdaterPanel(): JSX.Element {
       {!silent && notice !== null ? <div className="upd-notice">{notice}</div> : null}
       {error !== null && snapshot !== null ? <div className="upd-notice err">{error}</div> : null}
 
-      {restart !== null ? (
-        <div className="upd-card" style={{ marginBottom: 14, borderColor: '#4a2a1b' }}>
-          <div className="upd-label">需要重启 DSH 才能继续</div>
-          <div className="upd-name" style={{ marginTop: 6 }}>{restart.name} → {restart.target}</div>
-          <div className="upd-label" style={{ marginTop: 6 }}>
-            这个插件正被运行中的会话占用，替换文件必须先结束 DSH。请关闭 DSH 再重新打开，
-            更新台会在下次启动时自动接着做完剩下的步骤。
-          </div>
-        </div>
+      {restart !== null && restart !== undefined ? (
+        <RestartCard
+          restart={restart}
+          allowRestart={config?.allowRestart ?? true}
+          busy={busy === '__restart__'}
+          onRestartNow={onRestartNow}
+          onDismiss={onDismissRestart}
+        />
       ) : null}
 
       {pending !== null ? (
@@ -244,7 +264,7 @@ export function UpdaterPanel(): JSX.Element {
           <div className="upd-sec">可更新（{count}）</div>
           {items.map(item => (
             <ItemRow key={item.name} item={item} busy={busy === item.name}
-              onUpdate={onUpdate} onRollback={onRollback} />
+              onUpdate={onUpdate} />
           ))}
           {count === 0 ? <div className="upd-muted">没有可更新的插件</div> : null}
           <div className="upd-sec">更新成功记录</div>
@@ -260,9 +280,9 @@ export function UpdaterPanel(): JSX.Element {
           <Toggle label="优先直装" hint="只覆盖目标插件自己的文件，不动其它插件（运行中更不容易失败）" value={config.preferDirect}
             onChange={(v) => { void onChange({ preferDirect: v }) }} />
           <NumberField label="检查间隔" hint="两次检查之间等待的秒数（10–86400 秒，失焦或回车生效）" value={config.checkIntervalSeconds}
-            onChange={(v) => { void onChange({ checkIntervalSeconds: v }) }} />
+            onChange={async (v) => (await onChange({ checkIntervalSeconds: v }))?.checkIntervalSeconds ?? null} />
           <TextField label="活动时段" hint="该时段外不检查也不更新（格式 HH:MM-HH:MM，失焦或回车生效）" value={config.activeWindow}
-            onChange={(v) => { void onChange({ activeWindow: v }) }} />
+            onChange={async (v) => (await onChange({ activeWindow: v }))?.activeWindow ?? null} />
           <RetentionField value={config.historyRetentionDays}
             onChange={(v) => { void onChange({ historyRetentionDays: v }) }} />
           <SelectField label="通知方式" hint="横幅展示操作结果；静默模式仅保留错误提示"
@@ -299,11 +319,10 @@ export function UpdaterPanel(): JSX.Element {
 const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], ['config', '设置'], ['logs', '诊断']]
 
 /** 一条可更新项。 */
-function ItemRow({ item, busy, onUpdate, onRollback }: {
+function ItemRow({ item, busy, onUpdate }: {
   item: UpdateItem
   busy: boolean
   onUpdate: (name: string) => Promise<void>
-  onRollback: (name: string) => Promise<void>
 }): JSX.Element {
   return (
     <div className="upd-row">
@@ -316,7 +335,6 @@ function ItemRow({ item, busy, onUpdate, onRollback }: {
         <button className="upd-btn" disabled={busy} onClick={() => { void onUpdate(item.name) }}>
           {busy ? '处理中…' : '更新'}
         </button>
-        <button className="upd-btn" disabled={busy} onClick={() => { void onRollback(item.name) }}>回退</button>
       </div>
     </div>
   )
@@ -334,20 +352,29 @@ function Toggle({ label, hint, value, onChange }: {
   )
 }
 
-/** 数字输入：本地草稿态，失焦或按回车时提交，避免输入中途被夹取打断。 */
+/** 数字输入：本地草稿态，失焦或按回车时提交，非法或被夹取后立即回弹到当前有效值。 */
 function NumberField({ label, hint, value, onChange }: {
-  label: string; hint: string; value: number; onChange: (v: number) => void
+  label: string; hint: string; value: number; onChange: (v: number) => Promise<number | null>
 }): JSX.Element {
   const [draft, setDraft] = useState(String(value))
   useEffect(() => { setDraft(String(value)) }, [value])
 
-  const commit = (): void => {
-    const parsed = Number(draft.trim())
-    if (draft.trim() === '' || !Number.isFinite(parsed)) {
+  const commit = async (): Promise<void> => {
+    const trimmed = draft.trim()
+    const parsed = Number(trimmed)
+    if (trimmed === '' || !Number.isFinite(parsed)) {
       setDraft(String(value))
       return
     }
-    if (parsed !== value) onChange(parsed)
+    if (parsed === value) {
+      setDraft(String(value))
+      return
+    }
+    const effective = await onChange(parsed)
+    const next = effective ?? value
+    if (String(next) !== draft) {
+      setDraft(String(next))
+    }
   }
 
   return (
@@ -355,7 +382,7 @@ function NumberField({ label, hint, value, onChange }: {
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
       <input className="upd-input" style={{ width: 88 }} type="number" value={draft}
         onChange={e => { setDraft(e.target.value) }}
-        onBlur={commit}
+        onBlur={() => { void commit() }}
         onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur() } }} />
     </div>
   )
@@ -407,15 +434,20 @@ function RetentionField({ value, onChange }: {
   )
 }
 
-/** 文本输入：本地草稿态，失焦或按回车时提交；支持密钥遮罩。 */
+/** 文本输入：本地草稿态，失焦或按回车时提交；非法输入失焦后回弹到当前有效值。 */
 function TextField({ label, hint, value, secret = false, onChange }: {
-  label: string; hint: string; value: string; secret?: boolean; onChange: (v: string) => void
+  label: string; hint: string; value: string; secret?: boolean; onChange: (v: string) => Promise<string | null>
 }): JSX.Element {
   const [draft, setDraft] = useState(value)
   useEffect(() => { setDraft(value) }, [value])
 
-  const commit = (): void => {
-    if (draft !== value) onChange(draft)
+  const commit = async (): Promise<void> => {
+    if (draft === value) return
+    const effective = await onChange(draft)
+    const next = effective ?? value
+    if (next !== draft) {
+      setDraft(next)
+    }
   }
 
   return (
@@ -423,7 +455,7 @@ function TextField({ label, hint, value, secret = false, onChange }: {
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
       <input className="upd-input" style={{ width: 160 }} type={secret ? 'password' : 'text'} value={draft}
         onChange={e => { setDraft(e.target.value) }}
-        onBlur={commit}
+        onBlur={() => { void commit() }}
         onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur() } }} />
     </div>
   )
@@ -440,6 +472,76 @@ function SelectField({ label, hint, value, options, onChange }: {
       <select className="upd-input" style={{ width: 160 }} value={value} onChange={e => { onChange(e.target.value) }}>
         {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
+    </div>
+  )
+}
+
+/** 顶部待重启卡片：按 failed / relaunching / pending(auto|manual) 四态展示。 */
+function RestartCard({ restart, allowRestart, busy, onRestartNow, onDismiss }: {
+  restart: NonNullable<StatusResponse['restart']>
+  allowRestart: boolean
+  busy: boolean
+  onRestartNow: () => Promise<void>
+  onDismiss: () => Promise<void>
+}): JSX.Element {
+  const items = Array.isArray(restart.items) && restart.items.length > 0
+    ? restart.items
+    : [{ packageName: restart.name, target: restart.target }]
+
+  if (restart.phase === 'failed') {
+    return (
+      <div className="upd-card" style={{ marginBottom: 14, borderColor: '#6b2222' }}>
+        <div className="upd-label">重启或收尾失败</div>
+        {items.map((item) => (
+          <div key={item.packageName} className="upd-name" style={{ marginTop: 6 }}>
+            {item.packageName} → {item.target}
+          </div>
+        ))}
+        <div className="upd-label" style={{ marginTop: 6, color: '#ff8a8a' }}>
+          {restart.failureMessage ?? '重启或收尾失败'}
+        </div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+          <button className="upd-btn primary" disabled={busy} onClick={() => { void onRestartNow() }}>
+            {busy ? '处理中…' : '重试重启'}
+          </button>
+          <button className="upd-btn" disabled={busy} onClick={() => { void onDismiss() }}>
+            忽略
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (restart.phase === 'relaunching') {
+    return (
+      <div className="upd-card" style={{ marginBottom: 14, borderColor: '#4a2a1b' }}>
+        <div className="upd-label">正在重启 DSH 加载新版本…</div>
+        {items.map((item) => (
+          <div key={item.packageName} className="upd-name" style={{ marginTop: 6 }}>
+            {item.packageName} → {item.target}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  const isAuto = restart.mode === 'auto' && allowRestart
+  return (
+    <div className="upd-card" style={{ marginBottom: 14, borderColor: '#4a2a1b' }}>
+      <div className="upd-label">{isAuto ? '待自动重启 DSH' : '待重启 DSH'}</div>
+      {items.map((item) => (
+        <div key={item.packageName} className="upd-name" style={{ marginTop: 6 }}>
+          {item.packageName} → {item.target}
+        </div>
+      ))}
+      <div className="upd-label" style={{ marginTop: 6 }}>
+        {isAuto ? '正在等待当前对话结束后自动重启' : '已装好，重启 DSH 后生效'}
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+        <button className="upd-btn primary" disabled={busy} onClick={() => { void onRestartNow() }}>
+          {busy ? '重启中…' : '立即重启 DSH'}
+        </button>
+      </div>
     </div>
   )
 }

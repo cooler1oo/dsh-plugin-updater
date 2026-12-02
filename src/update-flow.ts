@@ -14,7 +14,8 @@ import { drainProbe, verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
 import { outcome as classifyFailure } from './failure.ts'
-import { executeRollbackChannel, maybeRollbackAfterUpdate } from './rollback.ts'
+import type { RollbackController } from './rollback.ts'
+import { createRollbackController } from './rollback.ts'
 import { logInfo } from './log.ts'
 
 /**
@@ -30,6 +31,8 @@ export interface UpdateFlowDeps extends Adapters {
   state: UpdaterState
   /** 延迟更新队列：drain 与 restart 登记走同一个接口。 */
   deferred: DeferredQueue
+  /** 统一回退控制器（可选，未注入时内部按当前适配器构造）。 */
+  rollback?: Pick<RollbackController, 'maybeAutoRollback'>
   /** 日志出口；测试里换成 no-op。 */
   log?: (message: string) => void
 }
@@ -165,6 +168,16 @@ export async function repairRemoved(
 export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
   const { state, market, pnpm, profile, history, deferred } = deps
   const log = deps.log ?? logInfo
+  const rollbackController: Pick<RollbackController, 'maybeAutoRollback'> = deps.rollback ?? createRollbackController({
+    market,
+    pnpm,
+    history: {
+      entries: [],
+      markRolledBack: async () => [],
+      append: (entry) => history.append(entry),
+    },
+    deferred,
+  })
 
   return async (name, trigger = 'manual') => {
     const startedAt = Date.now()
@@ -191,7 +204,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       // 判定已经落地：守卫直接 drop 会让这条更新永久没有记录（收尾要等下一轮巡查），
       // 所以按 index 收尾同样的语义先补记忆与失败补装，再放行本轮。
       if (decision.kind === 'failed') await repairRemoved({ profile, pnpm }, queued.packageName, queued.from ?? '', log)
-      state.setHistory(await settleDeferred(history, queued, decision))
+      await settleDeferred(history, queued, decision)
       await deferred.drop()
       log(`排队更新收尾（守卫）：${queued.packageName} ${decision.kind}`)
     }
@@ -220,6 +233,18 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         name, from: item.installed, to: item.target ?? item.installed, result: 'succeeded',
         // 文件换了，但正在运行的宿主还是旧代码：重启才算真正装上。
         status: 'restart-required', note: `已覆盖安装，${RESTART_NOTE}`, finishedAt: new Date().toISOString(),
+      }
+    } else if (direct !== null && classifyFailure({ code: 'DIRECT_FAILED', message: direct.detail }) === 'restart') {
+      log(`直装 ${name}@${item.target} 文件被占用，直接排入重启队列：${direct.detail}`)
+      await profile.disablePlugin(name)
+      outcome = {
+        name,
+        from: item.installed,
+        to: item.target ?? item.installed,
+        result: 'failed',
+        status: 'restart-required',
+        failure: { code: 'DIRECT_FAILED', message: direct.detail },
+        finishedAt: new Date().toISOString(),
       }
     } else {
       if (direct !== null) log(`直装 ${name}@${item.target} 失败，转市场：${direct.detail}`)
@@ -279,17 +304,15 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       }
     }
 
-    // 若配置开启自动回退且更新失败后检测到插件处于损坏状态，先尝试自动回退到更新前版本。
-    if (final.result === 'failed' && state.config.autoRollback && market.isBroken !== undefined) {
-      const autoRolled = await maybeRollbackAfterUpdate(
-        {
-          isBroken: (pkg) => market.isBroken!(pkg),
-          rollback: (pkg) => executeRollbackChannel({ market, pnpm }, pkg, item.installed, final.operationId),
-        },
+    // 若配置开启自动回退且更新失败后检测到插件处于损坏状态，统一经 RollbackController 触发自动回退。
+    if (final.result === 'failed' && state.config.autoRollback) {
+      const autoRolled = await rollbackController.maybeAutoRollback({
         name,
-        final.failure,
-        state.config.autoRollback,
-      )
+        fromVersion: item.installed,
+        failure: final.failure,
+        operationId: final.operationId,
+        configAllows: state.config.autoRollback,
+      })
       if (autoRolled !== null) {
         log(`异常自动回退 ${name}：${autoRolled.result}${autoRolled.message === undefined ? '' : ` ${autoRolled.message}`}`)
         if (autoRolled.result === 'succeeded') {
@@ -310,12 +333,13 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     if (pendingRestart) {
       // 一批更新里可能好几个插件都要重启才生效；待办只用来标记「这批装完要重启一次」，
       // 不覆盖记录里的提示，也不因为已有待办就丢掉本次更新。
-      await deferred.register({ name, target: item.target ?? '', source: 'restart' })
-      restartMessage = '已安装，等本批全部更新完成后统一重启 DSH 加载新版本'
+      await deferred.register({ name, target: item.target ?? '', source: 'restart', mode: trigger === 'auto' ? 'auto' : 'manual' })
+      restartMessage = trigger === 'auto'
+        ? '已安装，等本批全部更新完成后统一重启 DSH 加载新版本'
+        : '已安装，请点击顶部「立即重启 DSH」生效'
     }
 
-    const entries = await history.append(entry)
-    state.setHistory(entries)
+    await history.append(entry)
 
     // 市场失败后会留下"插件被摘掉 bundles"的现场（表现为"停用"）：有用快照就补回去。
     if (bundlesBefore !== null && profile.restoreBundles(bundlesBefore, pendingRestart ? name : undefined)) {

@@ -1,8 +1,9 @@
 /**
  * 浏览器与自动化端到端测试用的假宿主（批量更新场景）。
  *
- * 三个插件同时可更新：一次「全部更新」应该把它们全部装完，中途不重启，
- * 装完后只重启一次；更新进行中触发的检查不能催重启。
+ * 复用生产 UpdateScheduler，消除双份调度实现漂移：
+ * 三个插件同时可更新，手动「全部更新」依次装完不自动重启，
+ * 点击一键重启或后台巡查按真实生产语义推进。
  */
 import { createServer } from 'node:http'
 import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
@@ -20,6 +21,7 @@ const { createDeferredStore, createHistoryStore, PENDING_FILE, RESTART_FILE } = 
 const { createHistoryRepository } = await import('../lib/test/history.js')
 const { createRollbackController } = await import('../lib/test/rollback.js')
 const { createDeferredCoordinator } = await import('../lib/test/deferred-coordinator.js')
+const { createUpdateScheduler } = await import('../lib/test/scheduler.js')
 const { mountRoutes } = await import('../lib/test/routes.js')
 
 const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
@@ -39,14 +41,15 @@ let boot = 'boot-A'
 let bootStartedAt = new Date(Date.now() - 60_000).toISOString()
 
 const installed = Object.fromEntries(NAMES.map((name) => [name, '1.0.0']))
+const targets = Object.fromEntries(NAMES.map((name) => [name, '2.0.0']))
 const configStore = new ConfigStore()
 const state = new UpdaterState(configStore.load({
   autoUpdate: false, preferDirect: true, allowRestart: true,
 }))
 const snapshot = () => {
   const items = NAMES
-    .filter((name) => installed[name] !== '2.0.0')
-    .map((name) => ({ name, source: 'npm', installed: installed[name], target: '2.0.0', held: false, heldUntil: null }))
+    .filter((name) => installed[name] !== targets[name])
+    .map((name) => ({ name, source: 'npm', installed: installed[name], target: targets[name], held: false, heldUntil: null }))
   return { checkedAt: new Date().toISOString(), total: items.length, items }
 }
 state.setSnapshot(snapshot())
@@ -98,7 +101,6 @@ const pendingStore = createDeferredStore(PENDING_FILE)
 const restartStore = createDeferredStore(RESTART_FILE)
 const historyRepo = createHistoryRepository(createHistoryStore())
 await historyRepo.load()
-state.setHistory(historyRepo.entries)
 
 const adapters = { market, pnpm, profile: profileFile, history: historyRepo }
 const coordinator = createDeferredCoordinator({
@@ -109,33 +111,31 @@ const coordinator = createDeferredCoordinator({
   bootStartedAt: () => bootStartedAt,
   log: (message) => { events.push('log:' + message) },
 })
-const runUpdate = createRunUpdate({ state, ...adapters, deferred: coordinator.queue, log: (message) => { events.push('log:' + message) } })
-coordinator.bindRunUpdate(runUpdate)
-
 const rollback = createRollbackController({
   market,
   pnpm,
   history: historyRepo,
-  onHistoryChange: (entries) => { state.setHistory(entries) },
+  deferred: coordinator.queue,
 })
+const runUpdate = createRunUpdate({
+  state,
+  ...adapters,
+  deferred: coordinator.queue,
+  rollback,
+  log: (message) => { events.push('log:' + message) },
+})
+coordinator.bindRunUpdate(runUpdate)
 
-// 与 src/index.ts 相同的批量语义：整批装完、且没有可更新项时才重启一次。
-let batchRunning = false
-const COOLDOWN = 30 * 60_000
-const maybeRestartAfterBatch = async () => {
-  if (batchRunning) return
-  const pending = await restartStore.load()
-  if (pending === null) return
-  if (!state.config.allowRestart) return
-  const blocking = state.snapshot.items.some((item) => {
-    if (item.target === null) return false
-    const last = historyRepo.lastAttemptAt(item.name, item.target)
-    return last === null || Date.now() - last >= COOLDOWN
-  })
-  if (blocking) return
-  if (pending.phase === 'pending') events.push('restart-trigger')
-  await coordinator.advanceRestart(false)
-}
+const scheduler = createUpdateScheduler({
+  state,
+  market,
+  history: historyRepo,
+  coordinator,
+  runUpdate,
+  bootStartedAt: () => bootStartedAt,
+  log: (message) => { events.push('log:' + message) },
+  onError: (where, error) => { events.push(`error:${where}:${String(error)}`) },
+})
 
 // ---- 宿主 Web 服务 ----
 const routes = new Map()
@@ -151,31 +151,29 @@ let mounted = null
 function mountAll() {
   if (mounted !== null) mounted()
   mounted = mountRoutes({ webServer }, state, {
-    refresh: async () => { state.setSnapshot(await market.detect()); return state.snapshot },
-    update: async (name) => {
-      const result = await runUpdate(name)
-      void maybeRestartAfterBatch()
-      return result
-    },
-    updateAll: async () => {
-      let done = 0
-      let halted
-      batchRunning = true
-      try {
-        for (const item of [...state.snapshot.items]) {
-          const result = await runUpdate(item.name)
-          if (result.ok) done += 1
-          if (result.halted === true) { halted = result.message; break }
-        }
-      } finally {
-        batchRunning = false
-      }
-      await maybeRestartAfterBatch()
-      return halted === undefined ? { ok: true, done } : { ok: done > 0, done, message: halted }
-    },
+    refresh: scheduler.refresh,
+    update: scheduler.update,
+    updateAll: scheduler.updateAll,
+    restartNow: scheduler.restartNow,
+    dismissRestart: scheduler.dismissRestart,
     rollback: (name, version) => rollback.rollbackManual(name, version),
     rollbackVersions: (name) => rollback.options(name),
-    changelog: async () => ({ kind: 'none', commits: [], releases: [] }),
+    changelog: async (name, target, from) => {
+      if (!name || !target) return { kind: 'none', commits: [], releases: [] }
+      return {
+        kind: 'releases',
+        commits: [],
+        releases: [
+          {
+            tag: `v${target}`,
+            title: `${name} v${target}`,
+            body: from
+              ? `从 ${from} 升级到 ${target} 的模拟发布说明`
+              : `${target} 的模拟发布说明`,
+          },
+        ],
+      }
+    },
     history: async () => historyRepo.entries,
     stores: { pending: pendingStore, restart: restartStore },
     bootStartedAt,
@@ -225,14 +223,26 @@ const server = createServer((req, res) => {
     }
     if (url.pathname === '/e2e/sessions') {
       sessions = url.searchParams.get('active') === '1'
-      await coordinator.advanceRestart(false)
+      if (url.searchParams.get('tick') === '1') {
+        await scheduler.tick()
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ sessions, store: await restartStore.load() }))
       return
     }
+    if (url.pathname === '/e2e/publish') {
+      const name = url.searchParams.get('name')
+      const target = url.searchParams.get('target')
+      if (name && target && name in targets) {
+        targets[name] = target
+        state.setSnapshot(snapshot())
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ targets, snapshot: state.snapshot }))
+      return
+    }
     if (url.pathname === '/e2e/tick') {
-      if (await historyRepo.markEffective(bootStartedAt)) state.setHistory(historyRepo.entries)
-      await maybeRestartAfterBatch()
+      await scheduler.tick()
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ events, store: await restartStore.load(), snapshot: state.snapshot }))
       return

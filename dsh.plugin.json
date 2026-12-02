@@ -2,7 +2,7 @@
   "id": "dsh-plugin-updater",
   "version": "0.1.0",
   "main": "lib/index.js",
-  "description": "插件更新台 —— 自动更新本机 DSH 插件并生成中文播报。",
+  "description": "插件更新台 —— 自动检测并更新本机 DSH 插件，失败给中文原因，需要重启时自动走完整重启链路。",
   "engines": {
     "dsh": ">=0.2.0-rc.2"
   },

@@ -109,7 +109,30 @@ test('旧的重启文件照旧能读', async () => {
     since, attempts: 1, updatedAt: since,
   }
   writeFileSync(join(dir, RESTART_FILE), JSON.stringify(legacy), 'utf8')
-  assert.deepEqual(await restartStore.load(), legacy)
+  const loaded = await restartStore.load()
+  assert.deepEqual(loaded, legacy)
+  assert.deepEqual(restartView(loaded), {
+    name: 'pkg',
+    target: '2.0.0',
+    attempts: 1,
+    phase: 'pending',
+    mode: 'auto',
+    items: [{ packageName: 'pkg', target: '2.0.0' }],
+  })
+})
+
+test('批量重启待办（含 items 与 mode）落盘后完整读回', async () => {
+  await reset()
+  const batch = {
+    ...register({ name: 'pkg-a', target: '1.1.0', source: 'restart', mode: 'manual', since }),
+    items: [
+      { packageName: 'pkg-a', target: '1.1.0' },
+      { packageName: 'pkg-b', target: '2.0.0' },
+    ],
+  }
+  await restartStore.save(batch)
+  const loaded = await restartStore.load()
+  assert.deepEqual(loaded, batch)
 })
 
 test('损坏文件、缺字段、非法阶段一律当作没有待办', async () => {
@@ -135,7 +158,7 @@ test('清空后回到 null', async () => {
   assert.equal(await pendingStore.load(), null)
 })
 
-test('对外状态投影字段名不变，投影的就是协调器读到的那份待办', async () => {
+test('对外状态投影如实反映 pending/relaunching/failed、mode、items 与 failureMessage', async () => {
   await reset()
   await pendingStore.save(register({
     name: 'dsh-pet', target: '1.1.0', source: 'drain', operationId: 'op-7', from: '1.0.0', note: '等会话', since,
@@ -144,13 +167,49 @@ test('对外状态投影字段名不变，投影的就是协调器读到的那�
     name: 'dsh-pet', operationId: 'op-7', note: '等会话', since,
   })
 
-  const restartState = register({ name: 'pkg', target: '2.0.0', source: 'restart', since })
+  const restartState = register({ name: 'pkg', target: '2.0.0', source: 'restart', mode: 'manual', since })
   await restartStore.save(restartState)
   const loaded = await restartStore.load()
   assert.deepEqual(loaded, restartState)
-  assert.deepEqual(restartView(loaded), { name: 'pkg', target: '2.0.0', attempts: 0 })
-  // 只有 pending 阶段对外可见：完成或失败后界面不该再显示待办。
+  assert.deepEqual(restartView(loaded), {
+    name: 'pkg',
+    target: '2.0.0',
+    attempts: 0,
+    phase: 'pending',
+    mode: 'manual',
+    items: [{ packageName: 'pkg', target: '2.0.0' }],
+  })
+  assert.deepEqual(restartView({ ...loaded, phase: 'relaunching' }), {
+    name: 'pkg',
+    target: '2.0.0',
+    attempts: 0,
+    phase: 'relaunching',
+    mode: 'manual',
+    items: [{ packageName: 'pkg', target: '2.0.0' }],
+  })
+  assert.deepEqual(restartView({ ...loaded, phase: 'updating' }), {
+    name: 'pkg',
+    target: '2.0.0',
+    attempts: 0,
+    phase: 'relaunching',
+    mode: 'manual',
+    items: [{ packageName: 'pkg', target: '2.0.0' }],
+  })
+  assert.deepEqual(
+    restartView({ ...loaded, phase: 'failed', failure: { code: 'ENABLE_FAILED', message: '重新启用被拒绝' } }),
+    {
+      name: 'pkg',
+      target: '2.0.0',
+      attempts: 0,
+      phase: 'failed',
+      mode: 'manual',
+      items: [{ packageName: 'pkg', target: '2.0.0' }],
+      failureMessage: '重新启用被拒绝',
+    },
+  )
   assert.equal(restartView({ ...loaded, phase: 'converged' }), null)
+  assert.equal(restartView({ ...loaded, phase: 'idle' }), null)
+  assert.equal(restartView(null), null)
   assert.equal(pendingView(null), null)
 })
 

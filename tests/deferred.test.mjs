@@ -166,3 +166,20 @@ test('restart 判定矩阵由探针驱动：会话、启动边界、失败不重
     kind: 'failed', code: 'DEFERRED_FAILED', message: '延迟更新已失败',
   })
 })
+
+test('register 转发 restart 模式参数给重启队列', async () => {
+  const seen = []
+  const queue = createDeferredQueue({
+    drain: { load: async () => null, save: async () => undefined, clear: async () => undefined },
+    restart: {
+      register: async (name, target, mode) => {
+        seen.push([name, target, mode])
+        return register({ name, target, source: 'restart', mode })
+      },
+    },
+  })
+  const state = await queue.register({ name: 'pkg-a', target: '2.0.0', source: 'restart', mode: 'manual' })
+  assert.deepEqual(seen, [['pkg-a', '2.0.0', 'manual']])
+  assert.equal(state.mode, 'manual')
+  assert.deepEqual(state.items, [{ packageName: 'pkg-a', target: '2.0.0' }])
+})

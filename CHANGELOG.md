@@ -1,5 +1,14 @@
 # 变更记录
 
+## [Unreleased]
+
+- **拆除播报子系统**：移除每日中文播报生成、`ctx.llm` 模型调用、播报页、相关配置项及旧视觉原型 `demo/index.html`，将未来重启构想收纳至 `docs/功能池.md`
+- **深模块重构**：收拢深调度模块 `src/scheduler.ts` 与协调器 `src/deferred-coordinator.ts`；拆除 `config-file.ts`、`history-prune.ts`、`resume-restart.ts`、`rollback-plan.ts`、`window.ts` 5 个浅模块与 `UpdaterState` 历史镜像，`HistoryRepository`、`ConfigStore`、`RollbackController` 各自成为唯一数据源
+- **批次调度与手动一键重启**：手动单条/全部更新与直装回退不再自动重启，顶部待重启卡片新增「立即重启 DSH」一键按钮及「等待手动重启 / 等待对话结束自动重启 / 重启中 / 失败重试与忽略」完整视图；后台自动更新整批装完后统一重启；批量重启待办记录整批插件并在重启后无条件收敛与恢复启用；新增 `POST /restart` 与 `POST /restart-dismiss`（共 12 条路由）；开启 `preferDirect` 遇文件占用时直接短路登记重启待办
+- **更新说明区间修复**：打通 `(name, from, to) -> releases` 全链路，在第一页实时日志展开展示插件原 GitHub 仓库的 `(from, to]` 版本发布说明；第二页成功记录仅保留版本变化、本地时间与回退入口，消除两页重复
+- **回退收口与设置回弹**：移除列表页可更新行冗余回退按钮，统一 7 天窗口与排除回退记录本身；直装回退写入「重启 DSH 后生效」并登记手动重启待办；设置页非法输入自动回弹为当前有效值
+- **验证与文档清理**：假宿主复用 `UpdateScheduler`，打通 9/9 自动化 E2E 与 224 条单元测试；同步更新全仓活跃文档与 `dsh.plugin.json`，归档初版规格 `docs/规格-插件更新台.md` 并落地 `docs/功能池.md`
+
 ## 0.1.0
 
 首个公开版本。
