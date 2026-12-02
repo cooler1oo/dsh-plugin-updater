@@ -1,7 +1,7 @@
 /** 更新说明（releases.atom、区间筛选、网络兜底与前端 API 参数透传）的单元测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseReleases, pickReleases, repoFromPackage, createChangelogClient } from '../lib/test/changelog.js'
+import { parseReleases, pickReleases, repoFromPackage, createChangelogClient } from '../lib/test/infra/changelog.js'
 import { fetchChangelog } from '../lib/test/client-api.js'
 
 const SAMPLE_ATOM = `<?xml version="1.0" encoding="UTF-8"?>

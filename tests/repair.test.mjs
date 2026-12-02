@@ -1,7 +1,7 @@
 /** 市场失败后补回被删插件的测试：只在依赖行或文件真的没了时才动 pnpm。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { repairRemoved } from '../lib/test/update-flow.js'
+import { repairRemoved } from '../lib/test/app/repair.js'
 
 /** 造一对最小适配器桩，记录 pnpm 调用。 */
 function setup(dependency, packagePresent) {

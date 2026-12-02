@@ -5,21 +5,24 @@
  * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { ConfigStore } from './config.ts'
-import { UpdaterState } from './state.ts'
-import { createHistoryRepository } from './history.ts'
-import { createRollbackController } from './rollback.ts'
-import type { UpdaterConfig } from './types.ts'
-import { mountRoutes } from './routes.ts'
-import { setMarketPort } from './market.ts'
-import { createDeferredStore, createHistoryStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
-import { createChangelogClient } from './changelog.ts'
-import { readRegistry } from './pnpm-update.ts'
-import { createDeferredCoordinator } from './deferred-coordinator.ts'
-import { createAdapters } from './adapters.ts'
-import { createRunUpdate } from './update-flow.ts'
-import { createUpdateScheduler } from './scheduler.ts'
-import { logError, logInfo, readLogTail } from './log.ts'
+import type { UpdaterConfig } from './shared/types.ts'
+import { createDeferredQueue } from './domain/deferred.ts'
+import { createHistoryRepository } from './domain/history.ts'
+import { schedule } from './domain/restart-machine.ts'
+import { UpdaterState } from './domain/state.ts'
+import { createChangelogClient } from './infra/changelog.ts'
+import { ConfigStore } from './infra/config-store.ts'
+import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './infra/deferred-store.ts'
+import { createHistoryStore } from './infra/history-store.ts'
+import { logError, logInfo, readLogTail } from './infra/log.ts'
+import { setMarketPort } from './infra/market.ts'
+import { readRegistry } from './infra/pnpm-update.ts'
+import { createAdapters } from './app/adapters.ts'
+import { createDeferredCoordinator } from './app/deferred-coordinator.ts'
+import { createRollbackController } from './app/rollback.ts'
+import { mountRoutes } from './app/routes.ts'
+import { createUpdateScheduler } from './app/scheduler.ts'
+import { createRunUpdate } from './app/update-flow.ts'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-plugin-updater'
@@ -27,7 +30,7 @@ export const name = 'dsh-plugin-updater'
 /** 依赖的宿主服务。 */
 export const inject = ['webServer']
 
-export { DEFAULT_CONFIG, normalizeConfig, inActiveWindow } from './config.ts'
+export { DEFAULT_CONFIG, normalizeConfig, inActiveWindow } from './shared/config.ts'
 
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
@@ -41,25 +44,31 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   const pendingStore = createDeferredStore(PENDING_FILE)
   const restartStore = createDeferredStore(RESTART_FILE)
-  const coordinator = createDeferredCoordinator({
-    adapters,
-    history: historyRepo,
-    state,
-    stores: { pending: pendingStore, restart: restartStore },
-    bootStartedAt: () => bootStartedAt,
-    log: logInfo,
-    onError: logError,
+  const deferredQueue = createDeferredQueue({
+    drain: pendingStore,
+    restart: { register: (pkgName, target, mode) => schedule(restartStore, pkgName, target, mode) },
   })
 
   const rollback = createRollbackController({
     market: adapters.market,
     pnpm: adapters.pnpm,
     history: historyRepo,
-    deferred: coordinator.queue,
+    deferred: deferredQueue,
   })
 
-  const runUpdate = createRunUpdate({ state, ...adapters, deferred: coordinator.queue, rollback })
-  coordinator.bindRunUpdate(runUpdate)
+  const runUpdate = createRunUpdate({ state, ...adapters, deferred: deferredQueue, rollback })
+
+  const coordinator = createDeferredCoordinator({
+    adapters,
+    history: historyRepo,
+    state,
+    stores: { pending: pendingStore, restart: restartStore },
+    queue: deferredQueue,
+    runUpdate,
+    bootStartedAt: () => bootStartedAt,
+    log: logInfo,
+    onError: logError,
+  })
 
   const scheduler = createUpdateScheduler({
     state,

@@ -6,9 +6,9 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
-import { createUpdateScheduler } from '../lib/test/scheduler.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
+import { createUpdateScheduler } from '../lib/test/app/scheduler.js'
 
 const ITEM_A = { name: 'pkg-a', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
 const ITEM_B = { name: 'pkg-b', source: 'npm', installed: '2.0.0', target: '2.1.0', held: false, heldUntil: null }

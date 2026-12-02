@@ -6,8 +6,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { outcome, httpFailureCode, queuedFailureCode } from '../lib/test/failure.js'
-import { statusOf } from '../lib/test/updater.js'
+import { outcome, httpFailureCode, queuedFailureCode } from '../lib/test/domain/failure.js'
+import { statusOf } from '../lib/test/app/updater.js'
 
 test('失败码：每个现有失败码归到唯一一类', () => {
   const cases = [

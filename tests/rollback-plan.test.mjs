@@ -1,7 +1,7 @@
 /** 可回退版本计算的测试：7 天窗口、去重与"至少一个入口"。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { rollbackOptions, canRollbackEntry } from '../lib/test/rollback.js'
+import { rollbackOptions, canRollbackEntry } from '../lib/test/domain/rollback.js'
 
 const now = new Date('2026-12-01T12:00:00.000Z')
 

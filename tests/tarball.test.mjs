@@ -1,7 +1,7 @@
 /** tarball 地址拼装规则的测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tarballUrl } from '../lib/test/pnpm-update.js'
+import { tarballUrl } from '../lib/test/infra/pnpm-update.js'
 
 test('普通包名的 tarball 地址', () => {
   assert.equal(

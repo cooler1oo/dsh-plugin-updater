@@ -6,11 +6,12 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
-import { createRunUpdate, STALE_PENDING_MS } from '../lib/test/update-flow.js'
-import { createDeferredQueue } from '../lib/test/deferred.js'
-import { createAdapters } from '../lib/test/adapters.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
+import { createRunUpdate } from '../lib/test/app/update-flow.js'
+import { STALE_PENDING_MS } from '../lib/test/app/deferred-coordinator.js'
+import { createDeferredQueue } from '../lib/test/domain/deferred.js'
+import { createAdapters } from '../lib/test/app/adapters.js'
 
 const ITEM = { name: 'dsh-pet', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }
 

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   canTransition, schedule, resume, crossedRestartBoundary, createMemoryStore,
-} from '../lib/test/restart-machine.js'
+} from '../lib/test/domain/restart-machine.js'
 
 /** 造一个可观察动作调用的假环境。 */
 function makeActions(overrides = {}) {

@@ -64,6 +64,7 @@ dsh plugin --profile desktop add dsh-plugin-updater
 - [docs/功能与预期效果.md](docs/功能与预期效果.md)：能力清单、预期效果、达标判据与验证状态
 - [docs/功能池.md](docs/功能池.md)：暂缓功能与未来可拓展待办规划
 - [GLOSSARY.md](GLOSSARY.md)：领域术语表
+- [docs/adr/0004-layered-architecture.md](docs/adr/0004-layered-architecture.md)：单向四层架构与自动化架构守卫决策
 
 ## 常见问题
 
@@ -88,10 +89,10 @@ DSH 有一层保护：新版本发布后要观察一段时间才允许安装，�
 
 ```bash
 npm install
-npm run check                 # 类型检查 + 224 条单元测试 + 构建 lib/
+npm run check                 # 类型检查 + 架构守卫 + 265 条单元测试 + 构建 lib/
 npm run smoke                 # 宿主路由冒烟与严格 getter 校验（12 条路由）
 node scripts/verify-client.mjs # 客户端入口与 slots 校验
-node scripts/e2e-run.mjs       # 9/9 自动化端到端验证（复用 UpdateScheduler 假宿主）
+node scripts/e2e-run.mjs       # 10/10 自动化端到端验证（复用 UpdateScheduler 假宿主）
 ```
 
 ## 许可

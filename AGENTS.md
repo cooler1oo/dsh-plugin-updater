@@ -16,21 +16,22 @@
   - 分阶段收尾：重启前门控仅作用于 `pending` 阶段；一旦跨过重启边界进入 `relaunching`/`updating`/`reenabling`，收尾与整批插件重新启用无条件完成。
 - **批量重启状态**：`restart-state.json` 支持记录整批待重启插件（向后兼容旧版单包文件），重启后全部自动恢复启用；前端顶部卡片按真实状态展示「等手动重启」「等对话结束自动重启」「重启中」「重启或收尾失败（带重试与忽略清除）」。
 - **优先直装占用短路**：开启 `preferDirect` 且直装失败命中文件占用（`restart`）时，直接记为 `restart-required` 并登记重启待办，不再回退调用市场通道。
-- **更新说明与两页分工**：`src/changelog.ts` 从 npm 元数据提取插件原 GitHub 仓库并拉取 `releases.atom`，按 `(from, to]` 区间过滤版本发布说明；第一页「实时日志」展开展示发布说明与中文失败原因，第二页「更新成功记录」仅保留版本号变更、本地时间与合法可回退下拉。
-- **单一数据源与统一回退**：移除 `UpdaterState` 历史浅镜像，路由直接读取 `HistoryRepository`；异常自动回退与手动回退统一收口到 `RollbackController`，按 7 天窗口规则过滤入口、排除回退记录本身，直装回退写入「重启 DSH 后生效」并挂出手动重启待办。
+- **更新说明与两页分工**：`src/infra/changelog.ts` 从 npm 元数据提取插件原 GitHub 仓库并拉取 `releases.atom`，按 `(from, to]` 区间过滤版本发布说明；第一页「实时日志」展开展示发布说明与中文失败原因，第二页「更新成功记录」仅保留版本号变更、本地时间与合法可回退下拉。
+- **单一数据源与统一回退**：移除 `UpdaterState` 历史浅镜像，路由直接读取 `HistoryRepository`；异常自动回退与手动回退统一收口到 `src/app/rollback.ts` 的 `RollbackController`，按 7 天窗口规则过滤入口、排除回退记录本身，直装回退写入「重启 DSH 后生效」并挂出手动重启待办。
 - **本地数据与仓库边界**：所有运行数据（`config.json`、`history.json`、`pending-update.json`、`restart-state.json`、`logs/host.log`、`web-port.txt`）仅存本机数据目录，不进 Git 仓库。仓库 `cooler1oo/dsh-plugin-updater` 仅保留插件源码、测试与文档；暂缓或远期需求统一收纳至 `docs/功能池.md`。
 
 ## 真实模块结构
 
-- `src/index.ts`：插件入口，装配适配器与 `UpdateScheduler`，挂载路由与定时巡查。
-- `src/scheduler.ts`：深调度模块，统一单条/整批更新、并发互斥、冷却期、活动时段与分阶段重启推进。
-- `src/update-flow.ts`：单插件更新编排（守卫、豁免、市场/直装、补装、自动回退、历史写入）。
-- `src/adapters.ts` / `src/market.ts` / `src/pnpm-update.ts` / `src/profile-file.ts` / `src/host-actions.ts`：外部依赖适配器与宿主/市场/直装/profile 操作。
-- `src/deferred.ts` / `src/deferred-coordinator.ts` / `src/restart-machine.ts` / `src/state-file.ts`：排队与批量重启统一状态机、协调器与磁盘存储。
-- `src/history.ts` / `src/rollback.ts` / `src/config.ts` / `src/changelog.ts`：历史仓储、回退控制器、配置存储、GitHub Releases 更新说明。
-- `src/failure.ts` / `src/failure-messages.ts` / `src/detector.ts` / `src/exemption.ts` / `src/updater.ts` / `src/log.ts` / `src/state.ts` / `src/types.ts`：失败归类与中文短语、检测、豁免、日志与状态类型。
-- `src/routes.ts` & `src/client/*`：12 条同源回环 HTTP 路由与 React 四标签前端（`api.ts`、`format.ts`、`records.tsx`、`styles.ts`、`view.tsx`、`index.tsx`）。
-- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler` 的自动化端到端测试宿主与 9 项全链路校验。
+采用单向四层高内聚低耦合架构（`shared ← domain ← infra ← app`，`client → shared`，详见 `docs/adr/0004-layered-architecture.md`），`src/` 根目录仅保留 `index.ts` 与 `host-shims.d.ts`：
+
+- `src/shared/`（零外部依赖）：`types.ts`、`config.ts`（10 项纯配置规格与活动时段判定）、`failure-rules.ts`（共享失败码表与纯分类规则）、`failure-messages.ts`（中文失败短语表）、`rollback-policy.ts`（7 天回退窗口纯策略）、`views.ts`（待办状态投影与重启项提取）。
+- `src/domain/`（纯业务逻辑，白名单仅允许相对导入 `./*` 与 `../shared/*`，严禁任何外部或宿主模块）：`detector.ts`、`exemption.ts`、`failure.ts`、`history.ts`（`HistoryRepository`）、`deferred.ts`、`restart-machine.ts`、`rollback.ts`（纯回退策略与自动回退判定）、`state.ts`（`UpdaterState`）。
+- `src/infra/`（全部文件系统/网络/子进程 I/O）：`storage.ts`、`config-store.ts`（`ConfigStore`）、`history-store.ts`、`deferred-store.ts`、`log.ts`、`market.ts`、`pnpm-update.ts`、`profile-file.ts`、`host-actions.ts`、`changelog.ts`。
+- `src/app/`（应用编排与接口装配）：`adapters.ts`、`updater.ts`、`repair.ts`、`rollback.ts`（`RollbackController`）、`update-flow.ts`、`deferred-coordinator.ts`、`scheduler.ts`（`UpdateScheduler`）、`routes.ts`（12 条同源回环 HTTP 路由）。
+- `src/index.ts`：Cordis 插件纯装配入口，组装四层依赖、挂载路由与定时巡查。
+- `src/client/`（React 四标签前端，仅允许依赖 `src/shared/`）：`index.tsx`、`view.tsx`、`overview-tab.tsx`、`list-tab.tsx`、`diagnostics-tab.tsx`、`settings-tab.tsx`、`form-controls.tsx`、`records.tsx`、`restart-card.tsx`、`api.ts`、`format.ts`、`styles.ts`、`dsh-shims.d.ts`。
+- `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单。
+- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler` 的自动化端到端测试宿主与 10 项全链路校验。
 
 ## 关键技术依据（查证过）
 

@@ -6,11 +6,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
-import { UpdaterState } from '../lib/test/state.js'
-import { createHistoryRepository, createMemoryStore as createHistoryMemStore, RESTART_NOTE } from '../lib/test/history.js'
-import { createMemoryStore, schedule } from '../lib/test/restart-machine.js'
-import { createDeferredCoordinator } from '../lib/test/deferred-coordinator.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { createHistoryRepository, createMemoryStore as createHistoryMemStore, RESTART_NOTE } from '../lib/test/domain/history.js'
+import { createMemoryStore, schedule } from '../lib/test/domain/restart-machine.js'
+import { createDeferredCoordinator } from '../lib/test/app/deferred-coordinator.js'
 
 const BOOT = '2026-12-02T03:00:00.000Z'
 
@@ -67,12 +67,12 @@ async function makeEnv(overrides = {}) {
     history,
     state,
     stores: { pending: pendingStore, restart: restartStore },
+    runUpdate: async (name, trigger) => {
+      seen.push(`runUpdate:${name}:${trigger}`)
+      return { name, from: '1.0.0', to: '2.0.0', result: 'succeeded', trigger, status: 'succeeded', finishedAt: BOOT, ok: true }
+    },
     bootStartedAt: () => BOOT,
     log: (msg) => { seen.push('log:' + msg) },
-  })
-  coordinator.bindRunUpdate(async (name, trigger) => {
-    seen.push(`runUpdate:${name}:${trigger}`)
-    return { name, from: '1.0.0', to: '2.0.0', result: 'succeeded', trigger, status: 'succeeded', finishedAt: BOOT, ok: true }
   })
   return { coordinator, pendingStore, restartStore, history, state, boot, seen }
 }

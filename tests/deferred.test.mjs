@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createDeferredQueue, register, verdict, canTransition } from '../lib/test/deferred.js'
+import { createDeferredQueue, register, verdict, canTransition } from '../lib/test/domain/deferred.js'
 
 function memoryQueue() {
   const box = { current: null }

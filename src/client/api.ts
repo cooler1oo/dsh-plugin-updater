@@ -1,9 +1,13 @@
 /** 前端访问 host 的 HTTP 封装。 */
-import type { HistoryEntry } from '../history.ts'
-import type { Snapshot, UpdaterConfig } from '../types.ts'
-import type { RollbackOption } from '../rollback.ts'
-import type { ChangelogResult } from '../changelog.ts'
-import type { RestartView } from '../state-file.ts'
+import type {
+  ChangelogResult,
+  HistoryEntry,
+  PendingView,
+  RestartView,
+  RollbackOption,
+  Snapshot,
+  UpdaterConfig,
+} from '../shared/types.ts'
 
 /** 状态响应体。 */
 export interface StatusResponse {
@@ -11,7 +15,7 @@ export interface StatusResponse {
   config: UpdaterConfig
   history: HistoryEntry[]
   /** 已排进市场队列、还没落地的更新；没有时为 null。 */
-  pending?: { name: string; operationId: string; note: string; since: string } | null
+  pending?: PendingView | null
   /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
   restart?: RestartView | null
 }

@@ -6,13 +6,12 @@ import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'nod
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const src = await import(new URL('../lib/test/detector.js', import.meta.url).href)
-const mk = await import(new URL('../lib/test/market.js', import.meta.url).href)
-const ex = await import(new URL('../lib/test/exemption.js', import.meta.url).href)
-const pf = await import(new URL('../lib/test/profile-file.js', import.meta.url).href)
+const mk = await import(new URL('../lib/test/infra/market.js', import.meta.url).href)
+const ex = await import(new URL('../lib/test/domain/exemption.js', import.meta.url).href)
+const pf = await import(new URL('../lib/test/infra/profile-file.js', import.meta.url).href)
 
 console.log('=== 1. 真实检测 ===')
-const snapshot = await src.detect(mk.createMarketClient())
+const snapshot = await mk.detect(mk.createMarketClient())
 console.log('扫描插件数:', snapshot.total)
 console.log('可更新:', snapshot.items.length)
 for (const i of snapshot.items) {

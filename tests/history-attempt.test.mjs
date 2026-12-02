@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { lastAttemptAt } from '../lib/test/history.js'
+import { lastAttemptAt } from '../lib/test/domain/history.js'
 
 /** 造一条最小历史记录。 */
 function entry(name, to, finishedAt) {

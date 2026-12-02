@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pruneHistory, createHistoryRepository, RESTART_NOTE } from '../lib/test/history.js'
-import { createHistoryStore } from '../lib/test/state-file.js'
+import { pruneHistory, createHistoryRepository, RESTART_NOTE } from '../lib/test/domain/history.js'
+import { createHistoryStore } from '../lib/test/infra/history-store.js'
 
 const NOW = new Date('2026-12-01T12:00:00Z')
 const entry = (iso) => ({ finishedAt: iso })

@@ -1,11 +1,12 @@
 /** 回退的单元测试：只断言外部可观察的行为。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { shouldAutoRollback, rollbackOne, maybeRollbackAfterUpdate, createRollbackController, executeRollbackChannel } from '../lib/test/rollback.js'
-import { createHistoryRepository, createMemoryStore } from '../lib/test/history.js'
-import { createRunUpdate } from '../lib/test/update-flow.js'
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
+import { shouldAutoRollback } from '../lib/test/domain/rollback.js'
+import { rollbackOne, maybeRollbackAfterUpdate, createRollbackController, executeRollbackChannel } from '../lib/test/app/rollback.js'
+import { createHistoryRepository, createMemoryStore } from '../lib/test/domain/history.js'
+import { createRunUpdate } from '../lib/test/app/update-flow.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 
 test('自动回退需要三个条件同时成立', () => {
   assert.equal(shouldAutoRollback({ configAllows: true, broken: true, justUpdated: true }), true)

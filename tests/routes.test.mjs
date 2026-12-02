@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mountRoutes } from '../lib/test/routes.js'
-import { UpdaterState } from '../lib/test/state.js'
-import { DEFAULT_CONFIG } from '../lib/test/config.js'
+import { mountRoutes } from '../lib/test/app/routes.js'
+import { UpdaterState } from '../lib/test/domain/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 
 /** 挂载后让 ctx.webServer 抛错，模拟宿主在注入回调结束后关掉上下文。 */
 function mountWithSealedContext(extraDeps = {}) {

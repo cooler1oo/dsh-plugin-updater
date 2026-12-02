@@ -6,7 +6,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseNotifications, detect } from '../lib/test/detector.js'
+import { parseNotifications } from '../lib/test/domain/detector.js'
+import { detect } from '../lib/test/infra/market.js'
 
 test('全部为最新时返回空列表', () => {
   const snap = parseNotifications({ updates: {

@@ -13,9 +13,9 @@ import { join } from 'node:path'
 const dir = mkdtempSync(join(tmpdir(), 'updater-pending-'))
 process.env.DSH_PLUGIN_DATA_DIR = dir
 
-const { createDeferredStore, pendingView, restartView, PENDING_FILE, RESTART_FILE } =
-  await import('../lib/test/state-file.js')
-const { register, verdict } = await import('../lib/test/deferred.js')
+const { createDeferredStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/infra/deferred-store.js')
+const { pendingView, restartView } = await import('../lib/test/shared/views.js')
+const { register, verdict } = await import('../lib/test/domain/deferred.js')
 
 const pendingStore = createDeferredStore(PENDING_FILE)
 const restartStore = createDeferredStore(RESTART_FILE)

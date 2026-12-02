@@ -5,11 +5,9 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ChangelogResult } from '../changelog.ts'
-import { describeFailure } from '../failure-messages.ts'
-import type { HistoryEntry } from '../history.ts'
-import type { RollbackOption } from '../rollback.ts'
-import { canRollbackEntry } from '../rollback.ts'
+import type { ChangelogResult, HistoryEntry, RollbackOption } from '../shared/types.ts'
+import { describeFailure } from '../shared/failure-messages.ts'
+import { canRollbackEntry } from '../shared/rollback-policy.ts'
 import { fetchChangelog, fetchRollbackVersions, rollbackPlugin } from './api.ts'
 import { dayLabel, formatLocalDateTime, localDayKey } from './format.ts'
 
