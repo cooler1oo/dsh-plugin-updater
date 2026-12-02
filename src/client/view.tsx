@@ -265,6 +265,9 @@ export function UpdaterPanel(): JSX.Element {
   const count = items.length
   const providers = models ?? []
   const currentProvider = providers.find(p => p.id === config?.broadcastProvider) ?? null
+  // 思考强度是逐个模型声明的：选错强度会被适配器直接拒绝（hy4flash-free 只认 high）。
+  const currentModel = currentProvider?.models.find(m => m.id === config?.broadcastModel) ?? null
+  const effortChoices = currentModel?.efforts ?? []
   const checkedLabel = snapshot === null || snapshot.checkedAt.startsWith('1970')
     ? '尚未检测'
     : formatLocalDateTime(snapshot.checkedAt)
@@ -419,7 +422,15 @@ export function UpdaterPanel(): JSX.Element {
             <SelectField label="播报模型" hint="用于撰写播报的模型"
               value={config.broadcastModel}
               options={[{ value: '', label: '默认' }, ...currentProvider.models.map(m => ({ value: m.id, label: m.name }))]}
-              onChange={(v) => { void onChange({ broadcastModel: v }) }} />
+              onChange={(v) => {
+                const picked = currentProvider.models.find(m => m.id === v) ?? null
+                const efforts = picked?.efforts ?? []
+                // 换了模型就把不支持的强度换成它的默认值，不让界面留着无效组合。
+                const next = picked !== null && efforts.length > 0 && !efforts.includes(config.broadcastReasoningEffort)
+                  ? picked.defaultEffort ?? efforts[0]
+                  : config.broadcastReasoningEffort
+                void onChange({ broadcastModel: v, broadcastReasoningEffort: next as UpdaterConfig['broadcastReasoningEffort'] })
+              }} />
           ) : (
             <TextField label="播报模型" hint="没拿到模型清单，可直接填模型标识；留空则跟随默认"
               value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
@@ -428,9 +439,14 @@ export function UpdaterPanel(): JSX.Element {
             <button className="upd-btn" onClick={() => { void onProbe() }}>测试模型</button>
             {probeResult === null ? null : <div className="upd-muted" style={{ marginTop: 6 }}>{probeResult}</div>}
           </div>
-          <SelectField label="思考强度" hint="撰写播报属于改写任务，低即可"
+          <SelectField label="思考强度"
+            hint={effortChoices.length === 0
+              ? '撰写播报属于改写任务，低即可'
+              : effortChoices.includes(config.broadcastReasoningEffort)
+                ? `该模型支持：${effortChoices.join(' / ')}`
+                : `当前值不被该模型支持，请改选：${effortChoices.join(' / ')}`}
             value={config.broadcastReasoningEffort}
-            options={['off', 'low', 'medium', 'high', 'max'].map(v => ({ value: v, label: v }))}
+            options={(effortChoices.length > 0 ? effortChoices : ['off', 'low', 'medium', 'high', 'max']).map(v => ({ value: v, label: v }))}
             onChange={(v) => { void onChange({ broadcastReasoningEffort: v as UpdaterConfig['broadcastReasoningEffort'] }) }} />
           <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
             onChange={(v) => { void onChange({ autoRollback: v }) }} />

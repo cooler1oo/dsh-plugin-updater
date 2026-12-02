@@ -14,6 +14,10 @@ import type { LlmClient } from './broadcast.ts'
 export interface ModelInfo {
   id: string
   name: string
+  /** 该模型声明支持的思考强度；拿不到时省略。 */
+  efforts?: string[]
+  /** 该模型的默认思考强度；省略表示沿用提供商默认。 */
+  defaultEffort?: string
 }
 
 /** 一个提供商和它可选的模型。 */
@@ -255,7 +259,21 @@ export async function listModelProviders(service: LlmService | null): Promise<Pr
         const m = model as UnknownRecord
         const mid = typeof m.id === 'string' ? m.id : ''
         if (mid === '') continue
-        models.push({ id: mid, name: pickName(m, ['name', 'displayName'], mid) })
+        // 思考强度按模型逐个声明（例如 workbuddy 的 hy4flash-free 只认 high），
+        // 只有 resolveModel 才带这份信息，拿不到就不显示、不干预。
+        const resolved = await invoke('resolveModel', id, mid)
+        const reasoning = (resolved as UnknownRecord | null | undefined)?.reasoning as UnknownRecord | undefined
+        const rawEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : []
+        const efforts = rawEfforts
+          .map(effort => (effort as UnknownRecord | null)?.id)
+          .filter((effort): effort is string => typeof effort === 'string' && effort !== '')
+        const defaultEffort = typeof reasoning?.defaultEffort === 'string' ? reasoning.defaultEffort : undefined
+        models.push({
+          id: mid,
+          name: pickName(m, ['name', 'displayName'], mid),
+          ...(efforts.length > 0 ? { efforts } : {}),
+          ...(defaultEffort === undefined ? {} : { defaultEffort }),
+        })
       }
     }
     catalog.push({ id, name: pickName(record, ['name', 'displayName'], id), models })

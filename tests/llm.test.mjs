@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createLlmClient, probeLlm } from '../lib/test/llm.js'
+import { createLlmClient, listModelProviders, probeLlm } from '../lib/test/llm.js'
 
 /** 假模型服务：记录调用参数，按给定顺序吐块。 */
 function fakeService(chunks) {
@@ -74,6 +74,20 @@ test('试调把异常原因原样带回', async () => {
   const result = await probeLlm(broken, {})
   assert.equal(result.ok, false)
   assert.match(result.error, /provider route missing/)
+})
+
+test('模型目录带上各模型声明的思考强度', async () => {
+  const service = {
+    listProviders() { return [{ id: 'workbuddy', name: 'WorkBuddy' }] },
+    listModels() { return [{ id: 'hy4flash-free', name: 'Hy4 flash' }] },
+    resolveModel(_provider, id) {
+      return { provider: 'workbuddy', id, name: 'Hy4 flash', reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' } }
+    },
+    stream() { throw new Error('这个用例不调模型') },
+  }
+  const [catalog] = await listModelProviders(service)
+  assert.deepEqual(catalog.models[0].efforts, ['high'])
+  assert.equal(catalog.models[0].defaultEffort, 'high')
 })
 
 test('思考强度不被模型接受时去掉强度重试一次', async () => {
