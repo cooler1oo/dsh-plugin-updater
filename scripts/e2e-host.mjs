@@ -21,12 +21,13 @@ const { DEFAULT_CONFIG } = await import('../lib/test/config.js')
 const { createRunUpdate } = await import('../lib/test/update-flow.js')
 const { createDeferredStore, createHistoryStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/state-file.js')
 const { createDeferredQueue } = await import('../lib/test/deferred.js')
-const { appendEntry } = await import('../lib/test/history.js')
+const { appendEntry, markEffective } = await import('../lib/test/history.js')
 const { createRestartResume } = await import('../lib/test/resume-restart.js')
 const { mountRoutes } = await import('../lib/test/routes.js')
 const { schedule } = await import('../lib/test/restart-machine.js')
 const { generateWithRetry, formatDate } = await import('../lib/test/broadcast-scheduler.js')
 const broadcastFiles = await import('../lib/test/broadcast-file.js')
+const { createBroadcastSync } = await import('../lib/test/broadcast-sync.js')
 
 const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
 const harnessEntry = fileURLToPath(new URL('./e2e-harness.js', import.meta.url))
@@ -116,6 +117,22 @@ const resumeLastRestart = createRestartResume({
   log: (message) => events.push('log:' + message),
 })
 
+/** 假 changelog：直接给一段"发布说明"，避免 e2e 依赖外网。 */
+const fakeChangelog = {
+  fetch: async (name, to) => ({
+    kind: 'releases', commits: [], releases: [{ tag: 'v' + String(to), title: '', body: name + ' 修好了更新链路' }],
+  }),
+}
+const broadcastSync = createBroadcastSync({
+  history: () => state.history,
+  today: () => formatDate(new Date()),
+  config: () => state.config,
+  llm: () => ({ complete: async () => '**pkg**：1.0.0 → 2.0.0\n\n更新链路已修好，重启后自动生效。\n\n**对你的影响**：不用再手动重启。' }),
+  modelLabel: () => 'e2e / fake',
+  changelog: fakeChangelog,
+  log: (message) => events.push('log:' + message),
+})
+
 // ---- 宿主 Web 服务 ----
 const events = []
 let sessions = false
@@ -138,6 +155,7 @@ function mountAll() {
     update: async (name) => {
       const result = await runUpdate(name)
       if (result.needsRestart === true && state.config.allowRestart) void resumeLastRestart(false)
+      await broadcastSync.sync()
       return result
     },
     updateAll: async () => {
@@ -146,6 +164,7 @@ function mountAll() {
       for (const item of [...state.snapshot.items]) {
         const result = await runUpdate(item.name)
         if (result.needsRestart === true && state.config.allowRestart) void resumeLastRestart(false)
+        await broadcastSync.sync()
         if (result.halted === true) return { ok: done > 0, done, message: result.message }
         if (result.ok) done += 1
       }
@@ -223,6 +242,11 @@ const server = createServer((req, res) => {
         store: await restartStore.load(),
         history: await historyStore.load(),
         snapshot: state.snapshot,
+        broadcasts: broadcastFiles.listBroadcastDates().map((date) => ({
+          date,
+          content: broadcastFiles.readBroadcast(date, date + '-插件更新播报.md')
+            ?? broadcastFiles.readBroadcast(date, date + '-插件更新播报（当日无更新内容）.md'),
+        })),
       }))
       return
     }
@@ -235,6 +259,13 @@ const server = createServer((req, res) => {
     }
     if (url.pathname === '/e2e/tick') {
       await resumeLastRestart(false)
+      // 与 src/index.ts 的 markEffectiveNow 一致：重启后把「重启后生效」落实成「已生效」。
+      const effective = markEffective(state.history, bootStartedAt)
+      if (effective.some((entry, index) => entry !== state.history[index])) {
+        state.setHistory(effective)
+        await historyStore.save(effective)
+      }
+      await broadcastSync.sync()
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ events, store: await restartStore.load() }))
       return

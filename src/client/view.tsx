@@ -398,7 +398,7 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ restartWhenIdleOnly: v }) }} />
           <Toggle label="重启时隐藏窗口" hint="尽量减少前台闪动" value={config.hideWindowOnRestart}
             onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
-          <TextField label="播报生成时间" hint="每天在这个时刻撰写播报（24 小时制 HH:MM，失焦或回车生效）" value={config.broadcastTime}
+          <TextField label="每日收尾检查时刻" hint="播报会在每次更新完成后立即追加；到这时当天仍没有播报，就写一份「当日无更新」（24 小时制 HH:MM，不调用模型，失焦或回车生效）" value={config.broadcastTime}
             onChange={(v) => { void onChange({ broadcastTime: v }) }} />
           <SelectField label="模型提供商"
             hint={models === null ? '正在读取 DSH 可用的提供商…' : providers.length === 0 ? '没读到 DSH 的提供商，可直接填模型标识' : '列出 DSH 当前可用的提供商'}

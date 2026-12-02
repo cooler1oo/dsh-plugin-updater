@@ -34,6 +34,8 @@ export interface BroadcastInput {
   updates: UpdateOutcome[]
   /** 每个插件的变更说明，按包名索引；缺失表示没有可用说明。 */
   notes?: Record<string, string[]>
+  /** 每个插件的说明来源，按包名索引：releases 表示版本发布说明，commits 表示最近提交。 */
+  sources?: Record<string, string>
   /** 扫描的插件总数。 */
   total: number
   /** 生成的时刻。 */
@@ -55,7 +57,9 @@ export function buildPrompt(input: BroadcastInput): string {
     if (notes.length === 0) {
       lines.push('  （没有拿到该版本的提交说明）')
     } else {
-      lines.push('  （以下是该插件仓库最近的提交，不保证正好对应本次版本升级）')
+      lines.push(input.sources?.[u.name] === 'releases'
+        ? '  （以下是该插件对应版本的发布说明）'
+        : '  （以下是该插件仓库最近的提交，不保证正好对应本次版本升级）')
       for (const note of notes) lines.push(`  · ${note}`)
     }
   }
@@ -109,4 +113,91 @@ export async function generateBroadcast(llm: LlmClient, input: BroadcastInput): 
  */
 export function broadcastFileName(date: string, hasUpdates: boolean): string {
   return hasUpdates ? `${date}-插件更新播报.md` : `${date}-插件更新播报（当日无更新内容）.md`
+}
+
+/** 播报正文的标题行。 */
+export function broadcastTitle(date: string): string {
+  return `# ${date} · 插件更新播报`
+}
+
+/** 播报末尾的元信息；每次落盘按当时的模型重写。 */
+export function broadcastFooter(at: string, modelLabel: string): string {
+  return `---\n\n数据来源：DSH 插件市场更新接口 · 最后更新：${at} · 撰写模型：${modelLabel}`
+}
+
+/** 当天没有任何更新时的正文，直接拼出来，不调用模型。 */
+export function emptyBroadcast(date: string): string {
+  return `${broadcastTitle(date)}\n\n当日无插件更新。\n`
+}
+
+/** 一条新增更新的播报输入：每次更新只让模型写这一条。 */
+export interface EntryInput {
+  /** 更新记录。 */
+  update: UpdateOutcome
+  /** 该版本的说明；空数组表示没有。 */
+  notes: string[]
+  /** 说明来源：releases 或 commits。 */
+  source: string
+}
+
+/**
+ * 组装"只写一条新增更新"的提示词。
+ * @param input - 单条更新的输入。
+ * @returns 提示词。
+ */
+export function buildEntryPrompt(input: EntryInput): string {
+  const u = input.update
+  const notes = input.notes
+  const noteBlock = notes.length === 0
+    ? '（没有拿到该版本的说明）'
+    : [
+      input.source === 'releases'
+        ? '（以下是该插件对应版本的发布说明）'
+        : '（以下是该插件仓库最近的提交，不保证正好对应本次版本升级）',
+      ...notes.map(note => `· ${note}`),
+    ].join('\n')
+  return [
+    '你是 DSH 插件的更新播报撰写者。读者是编程新手，但不是外行。',
+    '现在只写一个插件的一条更新，它会接在今天的播报里，所以不要重复写"今日更新"这类总述。',
+    '',
+    '写作要求：',
+    `1. 第一行固定为：**${u.name}**：${u.from} → ${u.to}`,
+    '2. 接着一段说明改了什么。改动只能来自下面给你的说明，不许推测或编造；',
+    '   完全没有说明时写"本次为版本更新，未获取到具体改动说明"。',
+    '3. 说明是开发者写的提交信息或发布说明，请翻译成中文并讲清功能上意味着什么，',
+    '   挑对用户有感知的几条讲，不要逐条翻译报流水账；明显只是"版本号提升"的略过。',
+    '4. 最后一段以"**对你的影响**："开头，讲用户会观察到的现象，不要打比方。',
+    '5. 出现技术术语时解释机制。',
+    '6. 不要输出一级标题、分隔线、数据来源，也不要写其它插件或待办。',
+    '',
+    `插件：${u.name}`,
+    `版本：${u.from} → ${u.to}`,
+    noteBlock,
+  ].join('\n')
+}
+
+/**
+ * 让模型写一条新增更新的播报段落。
+ * @param llm - 模型客户端。
+ * @param input - 单条更新的输入。
+ * @returns Markdown 片段。
+ */
+export async function generateEntry(llm: LlmClient, input: EntryInput): Promise<string> {
+  const body = await llm.complete(buildEntryPrompt(input))
+  if (body.trim() === '') throw new Error('模型返回空内容')
+  return body.trim()
+}
+
+/**
+ * 把一条新段落接进当日播报：旧内容一字不动，只替换末尾的元信息。
+ * @param existing - 已有的当天正文；没有则为 null。
+ * @param date - 日期。
+ * @param section - 新段落。
+ * @param footer - 新的元信息。
+ * @returns 完整正文。
+ */
+export function upsertEntry(existing: string | null, date: string, section: string, footer: string): string {
+  const body = (existing ?? '').split('\n---\n').at(0)?.trim() ?? ''
+  const head = body === '' ? broadcastTitle(date) : body
+  return `${head}\n\n${section.trim()}\n\n${footer.trim()}\n`
 }
