@@ -72,6 +72,31 @@ export function lastAttemptAt(entries: HistoryEntry[], name: string, target: str
   return latest
 }
 
+/**
+ * 找出「已经装好、但本进程启动后才记下、还没重启生效」的记录，供重启链路认领。
+ *
+ * 旧版本只把直装成功记成普通成功，没有登记重启待办：用户看到「重启 DSH 后生效」
+ * 却永远等不到自动重启。这里把这类记录补上，重启一次就改口成「已生效」。
+ * @param entries - 全部历史。
+ * @param bootStartedAt - 本次宿主进程启动时间（ISO）。
+ * @returns 最该补登记的一条（最近的成功记录）；没有则 null。
+ */
+export function claimRestartPending(entries: HistoryEntry[], bootStartedAt: string): { name: string; target: string } | null {
+  const started = Date.parse(bootStartedAt)
+  if (!Number.isFinite(started)) return null
+  let best: { name: string; target: string; at: number } | null = null
+  for (const entry of entries) {
+    if (entry.result !== 'succeeded' || entry.needsRestart === false || entry.rolledBackAt !== undefined) continue
+    if (typeof entry.note !== 'string' || !entry.note.includes(RESTART_NOTE)) continue
+    if (typeof entry.to !== 'string' || entry.to === '') continue
+    const finished = Date.parse(entry.finishedAt)
+    // 早于本次启动的记录说明已经重启过，只是显示层还没改口，不需要再重启一次。
+    if (!Number.isFinite(finished) || finished < started) continue
+    if (best === null || finished > best.at) best = { name: entry.name, target: entry.to, at: finished }
+  }
+  return best === null ? null : { name: best.name, target: best.target }
+}
+
 /** 内存实现，供测试与降级使用。 */
 export function createMemoryStore(initial: HistoryEntry[] = []): HistoryStore {
   let entries = initial
