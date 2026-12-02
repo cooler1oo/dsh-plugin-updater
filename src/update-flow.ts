@@ -14,7 +14,7 @@ import { drainProbe, verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
 import { outcome as classifyFailure } from './failure.ts'
-import { maybeRollbackAfterUpdate } from './rollback.ts'
+import { executeRollbackChannel, maybeRollbackAfterUpdate } from './rollback.ts'
 import { logInfo } from './log.ts'
 
 /**
@@ -284,17 +284,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       const autoRolled = await maybeRollbackAfterUpdate(
         {
           isBroken: (pkg) => market.isBroken!(pkg),
-          rollback: async (pkg) => {
-            if (final.operationId !== undefined) {
-              const viaMarket = await market.rollback(final.operationId)
-              if (viaMarket.ok) return viaMarket
-            }
-            if (item.installed !== '') {
-              const back = await pnpm.install(pkg, item.installed)
-              return back.ok ? { ok: true } : { ok: false, message: back.detail }
-            }
-            return { ok: false, message: '缺少可回退的旧版本' }
-          },
+          rollback: (pkg) => executeRollbackChannel({ market, pnpm }, pkg, item.installed, final.operationId),
         },
         name,
         final.failure,

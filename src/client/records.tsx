@@ -8,7 +8,7 @@ import type { ReactNode } from 'react'
 import type { ChangelogResult } from '../changelog.ts'
 import { describeFailure } from '../failure-messages.ts'
 import type { HistoryEntry } from '../history.ts'
-import type { RollbackOption } from '../rollback-plan.ts'
+import type { RollbackOption } from '../rollback.ts'
 import { fetchChangelog, fetchRollbackVersions, rollbackPlugin } from './api.ts'
 import { dayLabel, formatLocalDateTime, localDayKey } from './format.ts'
 

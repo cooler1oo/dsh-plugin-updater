@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readConfigFile, writeConfigFile } from '../lib/test/config-file.js'
+import { readConfigFile, writeConfigFile } from '../lib/test/config.js'
 import { DEFAULT_CONFIG } from '../lib/test/config.js'
 
 test('配置写入后能读回', () => {

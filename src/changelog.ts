@@ -1,26 +1,10 @@
 /**
  * 更新说明（changelog）获取。
  *
- * 更新说明要写出"具体改了什么"，光有版本号是写不出来的。
- *
- * 首选来源：插件自己 GitHub 仓库的发布说明（releases.atom）。
- * 原因：DSH 市场的 `/dsh-market/changelog` 接口实测返回的是市场自己的仓库提交
- * （响应里 found:false），与被升级的插件无关，target 参数也不影响结果。
- *
- * releases.atom 是公开订阅源：不占 GitHub API 每小时 60 次的配额，
- * 按 tag（如 v1.5.1）给出发布说明，能精确对上"这次升到了哪个版本"。
- * 仓库地址来自 npm 元数据：repository.url → homepage → bugs.url。
- *
- * 两条路都拿不到时返回 none，界面只显示版本变化，绝不虚构改动。
+ * 只认插件自己 GitHub 仓库的发布说明（releases.atom）：
+ * 仓库地址来自 npm 元数据（repository.url → homepage → bugs.url），
+ * 镜像源解析函数由装配层经显式 seam 注入，避免耦合直装通道。
  */
-import { readRegistry } from './pnpm-update.ts'
-
-/** 一条提交记录。 */
-export interface CommitNote {
-  sha: string
-  message: string
-  date: string
-}
 
 /** 一条发布说明（GitHub Release）。 */
 export interface ReleaseNote {
@@ -32,17 +16,17 @@ export interface ReleaseNote {
   body: string
 }
 
-/** 一次查询的结果。 */
+/** 一次查询的结果（保持既有响应契约，commits 恒为空数组）。 */
 export interface ChangelogResult {
-  /** 说明来源：releases 表示版本发布说明，commits 表示最近提交，none 表示没有。 */
+  /** 说明来源：releases 表示版本发布说明，none 表示没有。 */
   kind: string
-  /** 提交记录，按时间倒序；仅 kind 为 commits 时非空。 */
-  commits: CommitNote[]
+  /** 保留兼容字段，恒为空数组。 */
+  commits: Array<{ sha: string; message: string; date: string }>
   /** 发布说明；仅 kind 为 releases 时非空。 */
   releases?: ReleaseNote[]
 }
 
-/** 注入点：把网络访问换掉，测试不必真的连市场与 GitHub。 */
+/** 注入点：把网络访问换掉，测试不必真的连 npm 源与 GitHub。 */
 export interface ChangelogClient {
   /**
    * 查某个插件的更新说明。
@@ -53,42 +37,20 @@ export interface ChangelogClient {
   fetch(name: string, target?: string, from?: string): Promise<ChangelogResult>
 }
 
-/** 单条提交里 message 的最大长度，避免把超长正文塞进提示词。 */
-const MAX_MESSAGE = 300
+/** 构造更新说明客户端所需的外部依赖 seam。 */
+export interface ChangelogDeps {
+  /** 解析 npm 镜像源地址（由装配层注入，避免耦合直装模块）。 */
+  registryOf: () => Promise<string>
+  /** 拉取文本内容（可选，测试可注入假网络实现）。 */
+  fetchText?: (url: string, timeoutMs: number) => Promise<string | null>
+}
 
 /** 单条发布说明的最大长度。 */
 const MAX_RELEASE_BODY = 600
 
 /** 空结果。 */
-function emptyResult(kind = 'none'): ChangelogResult {
-  return { kind, commits: [], releases: [] }
-}
-
-/**
- * 解析市场接口的 changelog 响应。
- * @param payload - 接口原始响应。
- * @returns 规整后的结果。
- */
-export function parseChangelog(payload: unknown): ChangelogResult {
-  const body = payload as {
-    kind?: unknown
-    commits?: { items?: unknown } | unknown
-  } | null
-  const kind = typeof body?.kind === 'string' ? body.kind : 'none'
-  const rawItems = (body?.commits as { items?: unknown } | undefined)?.items
-  if (!Array.isArray(rawItems)) return emptyResult(kind)
-
-  const commits: CommitNote[] = []
-  for (const item of rawItems) {
-    const record = item as { sha?: unknown; message?: unknown; date?: unknown } | null
-    if (record === null || typeof record !== 'object') continue
-    const sha = typeof record.sha === 'string' ? record.sha.slice(0, 8) : ''
-    const message = typeof record.message === 'string' ? record.message.trim() : ''
-    const date = typeof record.date === 'string' ? record.date : ''
-    if (message === '') continue
-    commits.push({ sha, message: message.slice(0, MAX_MESSAGE), date })
-  }
-  return { kind, commits, releases: [] }
+function emptyResult(): ChangelogResult {
+  return { kind: 'none', commits: [], releases: [] }
 }
 
 /** 反转义 HTML 实体。 */
@@ -146,28 +108,21 @@ function compareVersions(a: string, b: string): number {
 
 /**
  * 挑出覆盖 (from, to] 这个区间的发布说明。
- * @param releases - 全部发布说明。
- * @param from - 已装版本；省略表示只看目标版本。
- * @param to - 目标版本。
- * @returns 命中的发布说明；一条都没命中时为空数组。
  */
 export function pickReleases(releases: ReleaseNote[], from?: string, to?: string): ReleaseNote[] {
   const target = to === undefined || to === '' ? '' : (versionOf(to) || to)
   if (target === '') return []
-  const picked = releases.filter(note => {
+  return releases.filter(note => {
     const version = versionOf(note.tag) || versionOf(note.title)
     if (version === '') return false
     if (compareVersions(version, target) > 0) return false
     if (from !== undefined && from !== '' && compareVersions(version, versionOf(from) || from) <= 0) return false
     return true
   })
-  return picked
 }
 
 /**
  * 从 npm 元数据里找 GitHub 仓库（owner/repo）。
- * @param doc - npm 的包文档（packument 或单版本文档）。
- * @returns 形如 `owner/repo`；找不到返回 null。
  */
 export function repoFromPackage(doc: unknown): string | null {
   const record = doc as {
@@ -195,25 +150,8 @@ export function repoFromPackage(doc: unknown): string | null {
   return null
 }
 
-/**
- * 把一次查询的说明压成提示词里用的一段文本。
- * @param result - 查询结果。
- * @returns 每行一条；没有说明时为空数组。
- */
-export function describeChangelog(result: ChangelogResult): string[] {
-  const releases = result.releases ?? []
-  if (releases.length > 0) {
-    return releases.map(note => {
-      const head = note.tag === '' ? note.title : note.tag
-      return note.body === '' ? head : `${head}：${note.body}`
-    })
-  }
-  if (result.commits.length === 0) return []
-  return result.commits.map(c => `${c.message}${c.sha === '' ? '' : ` (${c.sha})`}`)
-}
-
-/** 带超时地取一段文本；失败返回 null。 */
-async function getText(url: string, timeoutMs: number): Promise<string | null> {
+/** 默认带超时的文本拉取实现。 */
+async function defaultFetchText(url: string, timeoutMs: number): Promise<string | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => { controller.abort() }, timeoutMs)
   try {
@@ -228,15 +166,11 @@ async function getText(url: string, timeoutMs: number): Promise<string | null> {
 }
 
 /**
- * 真实实现。
- *
- * 只认插件自己仓库的发布说明：市场接口回的"提交列表"是市场仓库自己的提交，
- * 与被升级的插件无关，宁可空着也不拿它凑数。
- * @param registryOf - npm 源地址；测试可注入。
+ * 构造更新说明客户端。
+ * @param deps - 镜像源解析与可选网络拉取 seam。
  */
-export function createChangelogClient(
-  registryOf: () => Promise<string> = readRegistry,
-): ChangelogClient {
+export function createChangelogClient(deps: ChangelogDeps): ChangelogClient {
+  const getText = deps.fetchText ?? defaultFetchText
   /** 包名 → GitHub 仓库；同一个包只查一次。 */
   const repoCache = new Map<string, string | null>()
 
@@ -258,7 +192,7 @@ export function createChangelogClient(
   return {
     async fetch(name: string, target?: string, from?: string): Promise<ChangelogResult> {
       try {
-        const registry = await registryOf()
+        const registry = await deps.registryOf()
         const repo = await repoOf(name, registry)
         if (repo !== null) {
           const atom = await getText(`https://github.com/${repo}/releases.atom`, 12000)

@@ -1,7 +1,7 @@
 /** 配置默认值与活动时段判定的测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { inActiveWindow } from '../lib/test/window.js'
+import { inActiveWindow } from '../lib/test/config.js'
 import { DEFAULT_CONFIG, normalizeConfig } from '../lib/test/config.js'
 
 test('活动时段内返回 true', () => {

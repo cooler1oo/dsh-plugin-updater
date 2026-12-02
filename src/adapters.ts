@@ -19,7 +19,8 @@ import { directUpdate } from './pnpm-update.ts'
 import { readBundles, restoreBundles, workspaceFile, profileDirs, readDependency, hasPackage } from './profile-file.ts'
 import { createHostActions, setPluginEnabled } from './host-actions.ts'
 import type { HostActionOptions } from './host-actions.ts'
-import { appendEntry } from './history.ts'
+import { createHistoryRepository } from './history.ts'
+import type { HistoryRepository } from './history.ts'
 import { createHistoryStore } from './state-file.ts'
 
 /** 市场：检测、更新、操作状态、已装版本、回退、健康探针。 */
@@ -133,13 +134,8 @@ function createProfileAdapter(): ProfileAdapter {
 }
 
 /** 真实历史适配器。 */
-function createHistoryAdapter(): HistoryAdapter {
-  const store = createHistoryStore()
-  return {
-    load: () => store.load(),
-    append: (entry) => appendEntry(store, entry),
-    replace: async (entries) => { await store.save(entries) },
-  }
+function createHistoryAdapter(): HistoryRepository {
+  return createHistoryRepository(createHistoryStore())
 }
 
 /** 构造生产环境使用的四类适配器。 */
