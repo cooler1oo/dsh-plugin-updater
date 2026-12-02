@@ -15,7 +15,7 @@ import { createRunUpdate } from '../lib/test/update-flow.js'
 import { UpdaterState } from '../lib/test/state.js'
 import { DEFAULT_CONFIG } from '../lib/test/config.js'
 import { mountRoutes } from '../lib/test/routes.js'
-import { formatLocalDateTime, formatLogLine, formatLocalDate, dayLabel } from '../lib/test/client-format.js'
+import { formatLocalDateTime, formatLogLine, dayLabel } from '../lib/test/client-format.js'
 
 test('#01: stopping 阶段在 bootId 变化后允许推进到 updating 并完成收敛', async () => {
   assert.equal(canTransition('stopping', 'updating'), true)
@@ -194,8 +194,6 @@ test('#06/#08: update-flow 支持 reinstall 清理重装，并在失败损坏时
 })
 
 test('#09: 客户端时间格式化工具函数正常工作', () => {
-  assert.equal(formatLocalDate('2026-12-01'), '2026年12月1日')
-  assert.equal(formatLocalDate('2026年12月1日'), '2026年12月1日')
   assert.equal(formatLocalDateTime('not-a-date'), 'not-a-date')
   assert.match(formatLogLine('2026-12-01T00:00:00.000Z [info] ok'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[info\] ok$/)
   assert.equal(dayLabel('2026-12-01', new Date(2026, 11, 1, 12, 0, 0)), '今天')

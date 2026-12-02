@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mountRoutes } from '../lib/test/routes.js'
+import { UpdaterState } from '../lib/test/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/config.js'
 
 /** 挂载后让 ctx.webServer 抛错，模拟宿主在注入回调结束后关掉上下文。 */
-function mountWithSealedContext() {
+function mountWithSealedContext(extraDeps = {}) {
   const routes = new Map()
   let sealed = false
   const ctx = {
@@ -15,9 +17,11 @@ function mountWithSealedContext() {
       }
     },
   }
-  const state = { snapshot: { items: [], total: 0 }, config: {}, history: [] }
+  const state = new UpdaterState(DEFAULT_CONFIG)
   const deps = {
+    history: async () => [],
     stores: { pending: { load: async () => null }, restart: { load: async () => null } },
+    ...extraDeps,
   }
   const dispose = mountRoutes(ctx, state, deps)
   sealed = true
@@ -59,4 +63,166 @@ test('来源校验同样用挂载时记下的端口', async () => {
   route.handler(fakeReq('GET', '/plugins/dsh-plugin-updater/history'), res)
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.notEqual(res.status, 0)
+})
+
+test('changelog 路由把 name、target、from 透传给 deps.changelog 并原样返回 releases', async () => {
+  const calls = []
+  const { routes } = mountWithSealedContext({
+    changelog: async (name, target, from) => {
+      calls.push([name, target, from])
+      return {
+        kind: 'releases',
+        releases: [{ tag: 'v1.5.2', title: 'v1.5.2', body: '修复问题' }],
+      }
+    },
+  })
+  const route = routes.get('/plugins/dsh-plugin-updater/changelog')
+  assert.ok(route !== undefined, 'changelog 路由应已注册')
+
+  const res = fakeRes()
+  route.handler(
+    fakeReq('GET', '/plugins/dsh-plugin-updater/changelog?name=%40scope%2Fpkg&target=1.5.2&from=1.5.0'),
+    res,
+  )
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(res.status, 200)
+  assert.deepEqual(calls, [['@scope/pkg', '1.5.2', '1.5.0']])
+  const body = JSON.parse(res.chunks.join(''))
+  assert.equal(body.kind, 'releases')
+  assert.equal(body.releases.length, 1)
+  assert.equal(body.releases[0].tag, 'v1.5.2')
+})
+
+test('changelog 路由在缺 name、空 from 或下游抛错时安全兜底', async () => {
+  const calls = []
+  const { routes } = mountWithSealedContext({
+    changelog: async (name, target, from) => {
+      calls.push([name, target, from])
+      if (name === 'boom') throw new Error('network failed')
+      return { kind: 'none', releases: [] }
+    },
+  })
+  const route = routes.get('/plugins/dsh-plugin-updater/changelog')
+
+  // 空 from 不传空字符串，透传 undefined
+  const resEmptyFrom = fakeRes()
+  route.handler(fakeReq('GET', '/plugins/dsh-plugin-updater/changelog?name=demo&target=1.5.2&from='), resEmptyFrom)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(calls[0], ['demo', '1.5.2', undefined])
+
+  // 缺少 name 时不调下游，返回空 releases
+  const resNoName = fakeRes()
+  route.handler(fakeReq('GET', '/plugins/dsh-plugin-updater/changelog?target=1.5.2'), resNoName)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(resNoName.status, 200)
+  const noNameBody = JSON.parse(resNoName.chunks.join(''))
+  assert.equal(noNameBody.kind, 'none')
+  assert.deepEqual(noNameBody.releases, [])
+
+  // 下游抛错时返回 kind=none 与空 releases
+  const resErr = fakeRes()
+  route.handler(fakeReq('GET', '/plugins/dsh-plugin-updater/changelog?name=boom&target=1.5.2&from=1.5.0'), resErr)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(resErr.status, 200)
+  const errBody = JSON.parse(resErr.chunks.join(''))
+  assert.equal(errBody.kind, 'none')
+  assert.deepEqual(errBody.releases, [])
+})
+
+function fakePostReq(path, payload) {
+  const chunks = payload === undefined ? [] : [Buffer.from(JSON.stringify(payload))]
+  return {
+    method: 'POST',
+    url: path,
+    headers: { host: '127.0.0.1:12345' },
+    async *[Symbol.asyncIterator]() {
+      for (const c of chunks) yield c
+    },
+  }
+}
+
+test('restart 与 restart-dismiss 路由调用对应依赖并在缺省时兼容降级', async () => {
+  let restarted = 0
+  let dismissed = 0
+  const { routes } = mountWithSealedContext({
+    restartNow: async () => { restarted += 1; return { ok: true, message: '正在重启' } },
+    dismissRestart: async () => { dismissed += 1; return { ok: true, message: '已忽略' } },
+  })
+
+  const restartRoute = routes.get('/plugins/dsh-plugin-updater/restart')
+  const dismissRoute = routes.get('/plugins/dsh-plugin-updater/restart-dismiss')
+  assert.ok(restartRoute !== undefined, 'restart 路由应已注册')
+  assert.ok(dismissRoute !== undefined, 'restart-dismiss 路由应已注册')
+
+  const res1 = fakeRes()
+  await restartRoute.handler(fakePostReq('/plugins/dsh-plugin-updater/restart'), res1)
+  assert.equal(res1.status, 200)
+  assert.equal(restarted, 1)
+  assert.deepEqual(JSON.parse(res1.chunks.join('')), { ok: true, message: '正在重启' })
+
+  const res2 = fakeRes()
+  await dismissRoute.handler(fakePostReq('/plugins/dsh-plugin-updater/restart-dismiss'), res2)
+  assert.equal(res2.status, 200)
+  assert.equal(dismissed, 1)
+  assert.deepEqual(JSON.parse(res2.chunks.join('')), { ok: true, message: '已忽略' })
+
+  // 未提供可选回调时安全降级返回 ok: false
+  const fallback = mountWithSealedContext()
+  const res3 = fakeRes()
+  await fallback.routes.get('/plugins/dsh-plugin-updater/restart').handler(fakePostReq('/plugins/dsh-plugin-updater/restart'), res3)
+  assert.equal(res3.status, 200)
+  assert.equal(JSON.parse(res3.chunks.join('')).ok, false)
+
+  const res4 = fakeRes()
+  await fallback.routes.get('/plugins/dsh-plugin-updater/restart-dismiss').handler(fakePostReq('/plugins/dsh-plugin-updater/restart-dismiss'), res4)
+  assert.equal(res4.status, 200)
+  assert.equal(JSON.parse(res4.chunks.join('')).ok, false)
+})
+
+test('client/api restartHost 与 dismissRestart 请求正确的 POST 端点', async () => {
+  const { restartHost, dismissRestart } = await import('../lib/test/client-api.js')
+  const calls = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init?.method])
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+  try {
+    const r1 = await restartHost()
+    const r2 = await dismissRestart()
+    assert.equal(r1.ok, true)
+    assert.equal(r2.ok, true)
+    assert.deepEqual(calls, [
+      ['/plugins/dsh-plugin-updater/restart', 'POST'],
+      ['/plugins/dsh-plugin-updater/restart-dismiss', 'POST'],
+    ])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('GET /status 直接从 deps.history() 读取历史并改口已生效，UpdaterState 不持有历史镜像', async () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  assert.equal('history' in state, false)
+  assert.equal('setHistory' in state, false)
+
+  const repoEntries = [
+    {
+      name: 'pkg-a', from: '1.0.0', to: '2.0.0', result: 'succeeded', trigger: 'manual', status: 'restart-required',
+      note: '已覆盖安装，重启 DSH 后生效', needsRestart: true, finishedAt: '2026-12-01T09:00:00.000Z',
+    },
+  ]
+  const { routes } = mountWithSealedContext({
+    history: async () => repoEntries,
+    bootStartedAt: '2026-12-01T10:00:00.000Z',
+  })
+  const route = routes.get('/plugins/dsh-plugin-updater/status')
+  const res = fakeRes()
+  route.handler(fakeReq('GET', '/plugins/dsh-plugin-updater/status'), res)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(res.status, 200)
+  const body = JSON.parse(res.chunks.join(''))
+  assert.equal(body.history.length, 1)
+  assert.equal(body.history[0].note, '已覆盖安装，已生效')
+  assert.equal(body.history[0].needsRestart, false)
 })

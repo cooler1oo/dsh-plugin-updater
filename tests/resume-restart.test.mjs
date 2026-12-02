@@ -28,7 +28,6 @@ async function makeEnv(overrides = {}) {
   }
   const history = createHistoryRepository(createHistoryMemStore(overrides.history ?? []))
   await history.load()
-  state.setHistory(history.entries)
 
   const coordinator = createDeferredCoordinator({
     adapters: {
@@ -160,4 +159,122 @@ test('settleDrain：市场已完成排队操作时补写成功历史并清空待
   assert.equal(await pendingStore.load(), null)
   assert.equal(history.entries[0].name, 'pkg-b')
   assert.equal(history.entries[0].result, 'succeeded')
+})
+
+test('manual 模式待办在 advanceRestart 中不会自动停宿主', async () => {
+  const { coordinator, restartStore, seen } = await makeEnv({ config: { allowRestart: true } })
+  await coordinator.queue.register({ name: 'pkg-a', target: '2.0.0', source: 'restart', mode: 'manual' })
+  await coordinator.advanceRestart(false)
+  assert.equal(seen.includes('stop'), false)
+  const saved = await restartStore.load()
+  assert.equal(saved.phase, 'pending')
+  assert.equal(saved.mode, 'manual')
+})
+
+test('forceRestart 绕过 allowRestart=false 与活跃会话限制，重启后无条件收尾并启用整批插件', async () => {
+  const { coordinator, restartStore, boot, seen } = await makeEnv({
+    config: { allowRestart: false },
+    sessions: true,
+    installed: { 'pkg-a': '2.0.0', 'pkg-b': '3.0.0' },
+  })
+  await coordinator.queue.register({ name: 'pkg-a', target: '2.0.0', source: 'restart', mode: 'manual' })
+  await coordinator.queue.register({ name: 'pkg-b', target: '3.0.0', source: 'restart', mode: 'manual' })
+
+  const afterForce = await coordinator.forceRestart()
+  assert.equal(afterForce.phase, 'relaunching')
+  assert.ok(seen.includes('stop'))
+  assert.ok(seen.includes('relaunch'))
+
+  // 重启后即便 allowRestart=false 且原模式为 manual，仍无条件收敛并启用全部插件
+  boot.value = 'boot-B'
+  await coordinator.advanceRestart(true)
+  assert.ok(seen.includes('enable:pkg-a'))
+  assert.ok(seen.includes('enable:pkg-b'))
+  assert.equal(await restartStore.load(), null)
+})
+
+test('forceRestart 支持从 failed 态重试推进', async () => {
+  const { coordinator, restartStore, seen } = await makeEnv({ config: { allowRestart: false }, sessions: true })
+  await restartStore.save({
+    phase: 'failed',
+    packageName: 'pkg-a',
+    target: '2.0.0',
+    source: 'restart',
+    mode: 'manual',
+    items: [{ packageName: 'pkg-a', target: '2.0.0' }],
+    since: BOOT,
+    attempts: 1,
+    updatedAt: BOOT,
+    failure: { code: 'STOP_FAILED', message: '上次停止失败' },
+  })
+
+  const retried = await coordinator.forceRestart()
+  assert.equal(retried.phase, 'relaunching')
+  assert.equal(retried.failure, undefined)
+  assert.ok(seen.includes('stop'))
+  assert.ok(seen.includes('relaunch'))
+})
+
+test('dismissRestart 清除失败或待重启待办，空时返回 false', async () => {
+  const { coordinator, restartStore } = await makeEnv()
+  assert.equal(await coordinator.dismissRestart(), false)
+
+  await schedule(restartStore, 'pkg-a', '2.0.0', 'manual')
+  assert.equal(await coordinator.dismissRestart(), true)
+  assert.equal(await restartStore.load(), null)
+
+  await restartStore.save({
+    phase: 'failed',
+    packageName: 'pkg-a',
+    target: '2.0.0',
+    source: 'restart',
+    mode: 'manual',
+    since: BOOT,
+    attempts: 1,
+    updatedAt: BOOT,
+    failure: { code: 'STOP_FAILED', message: '停止失败' },
+  })
+  assert.equal(await coordinator.dismissRestart(), true)
+  assert.equal(await restartStore.load(), null)
+})
+
+test('dismissRestart 保护重启进行中阶段：stopping/relaunching/updating/reenabling 不可被误清', async () => {
+  for (const phase of ['stopping', 'relaunching', 'updating', 'reenabling']) {
+    const { coordinator, restartStore } = await makeEnv()
+    await restartStore.save({
+      phase,
+      packageName: 'pkg-a',
+      target: '2.0.0',
+      source: 'restart',
+      mode: 'auto',
+      bootBefore: 'boot-A',
+      since: BOOT,
+      attempts: 0,
+      updatedAt: BOOT,
+    })
+    assert.equal(await coordinator.dismissRestart(), false, `${phase} 阶段不得允许清除`)
+    assert.equal((await restartStore.load())?.phase, phase, `${phase} 阶段待办必须保留`)
+  }
+})
+
+test('旧版单包重启文件处于 relaunching 且 allowRestart=false 时重启后仍无条件收敛', async () => {
+  const { coordinator, restartStore, boot, seen } = await makeEnv({
+    config: { allowRestart: false },
+    installed: { 'pkg-a': '2.0.0' },
+  })
+  await restartStore.save({
+    phase: 'relaunching',
+    packageName: 'pkg-a',
+    target: '2.0.0',
+    source: 'restart',
+    bootBefore: 'boot-A',
+    since: BOOT,
+    attempts: 0,
+    updatedAt: BOOT,
+  })
+
+  boot.value = 'boot-B'
+  await coordinator.advanceRestart(true)
+  assert.ok(seen.includes('enable:pkg-a'))
+  assert.equal(await restartStore.load(), null)
 })
