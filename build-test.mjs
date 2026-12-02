@@ -29,3 +29,8 @@ await build({
   platform: 'node', target: ['node22'], logLevel: 'error',
   plugins: [rewriteTsExtensions],
 })
+
+await build({
+  entryPoints: ['src/client/format.ts'], outfile: 'lib/test/client-format.js', bundle: false, format: 'esm',
+  platform: 'node', target: ['node22'], logLevel: 'error',
+})

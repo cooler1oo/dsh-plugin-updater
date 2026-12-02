@@ -19,7 +19,7 @@ const CONFIG_FIELDS = {
   autoUpdate: { kind: 'boolean', default: true },
   preferDirect: { kind: 'boolean', default: false },
   checkIntervalSeconds: { kind: 'number', default: 30, min: 10, max: 86400 },
-  activeWindow: { kind: 'string', default: '08:00-23:10' },
+  activeWindow: { kind: 'string', default: '08:00-23:10', pattern: /^([01]?\d|2[0-3]):[0-5]\d\s*-\s*([01]?\d|2[0-3]):[0-5]\d$/ },
   allowRestart: { kind: 'boolean', default: true },
   restartWhenIdleOnly: { kind: 'boolean', default: true },
   hideWindowOnRestart: { kind: 'boolean', default: true },
@@ -28,7 +28,7 @@ const CONFIG_FIELDS = {
   broadcastModel: { kind: 'string', default: '' },
   broadcastCustomBaseUrl: { kind: 'string', default: '' },
   broadcastCustomApiKey: { kind: 'string', default: '' },
-  broadcastReasoningEffort: { kind: 'string', default: 'low' },
+  broadcastReasoningEffort: { kind: 'enum', default: 'low', values: ['off', 'low', 'medium', 'high', 'max'] },
   autoRollback: { kind: 'boolean', default: true },
   notifyMode: { kind: 'enum', default: 'banner', values: ['banner', 'silent'] },
   historyRetentionDays: { kind: 'integer', default: 14, min: 7, max: 365 },
@@ -122,7 +122,7 @@ export class ConfigStore {
    */
   patch(input: unknown): UpdaterConfig {
     const provided = (input !== null && typeof input === 'object' ? input : {}) as Record<string, unknown>
-    this.#current = normalizeWith(DEFAULT_CONFIG, { ...this.#current, ...provided })
+    this.#current = normalizeWith(this.#current, provided)
     writeConfigFile(this.#current)
     return this.#current
   }

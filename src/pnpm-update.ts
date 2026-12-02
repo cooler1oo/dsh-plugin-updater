@@ -6,15 +6,14 @@
  * （@tt-a1i/archify-dsh 因此被反复清空）。这里只动目标包自己的目录，
  * 装完只刷新 lockfile，不重链其它包。
  */
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { profileDir, setDependency } from './profile-file.ts'
 
 /**
  * 跑一条命令，返回退出码与合并后的输出。
- * shortcut: 超时只杀外层 shell，子进程可能残留；等出现卡死的实例再改成进程组。
  * @param command - 命令名。
  * @param args - 参数。
  * @param cwd - 工作目录。
@@ -22,20 +21,21 @@ import { profileDir, setDependency } from './profile-file.ts'
  * @returns 退出码与输出。
  */
 function run(command: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
-  return new Promise(resolve => {
-    // Windows 上 pnpm 是 .cmd 批处理，shell:false 会同步抛 EINVAL；tar 也能过 shell。
+  return new Promise(resolvePromise => {
+    // Windows 上只有 pnpm 是 .cmd 批处理需要 shell；tar.exe 直接执行，避免含空格路径被 cmd 拆断。
+    const useShell = process.platform === 'win32' && command === 'pnpm'
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(command, args, { cwd, shell: process.platform === 'win32', windowsHide: true })
+      child = spawn(command, args, { cwd, shell: useShell, windowsHide: true })
     } catch (error) {
-      resolve({ code: -1, output: String(error) })
+      resolvePromise({ code: -1, output: String(error) })
       return
     }
     let output = ''
     const timer = setTimeout(() => { child.kill() }, timeoutMs)
     const finish = (code: number): void => {
       clearTimeout(timer)
-      resolve({ code, output })
+      resolvePromise({ code, output })
     }
     child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString() })
     child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString() })
@@ -62,13 +62,10 @@ const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 
 /**
- * 找 registry：环境变量 → `.npmrc`（profile 级优先于用户级）→ pnpm 自己的配置 → 官方源。
- *
- * 实测这台机器只在 pnpm 配置里写了镜像地址，`.npmrc` 里没有，所以必须问一次 pnpm，
- * 否则会去连官方源并超时。
+ * 找 registry：环境变量 → `.npmrc`（profile 级优先于用户级）→ pnpm 自己的配置（异步）→ 官方源。
  * @returns 去掉结尾斜杠的 registry 地址。
  */
-export function readRegistry(): string {
+export async function readRegistry(): Promise<string> {
   const fromEnv = process.env.npm_config_registry
   if (typeof fromEnv === 'string' && /^https?:/.test(fromEnv)) return fromEnv.replace(/\/+$/, '')
   const candidates = [join(homedir(), '.npmrc')]
@@ -86,12 +83,11 @@ export function readRegistry(): string {
   }
   if (found !== null) return found
   try {
-    const asked = spawnSync('pnpm', ['config', 'get', 'registry'], {
-      cwd: dir ?? undefined, encoding: 'utf8', timeout: 20_000,
-      shell: process.platform === 'win32', windowsHide: true,
-    })
-    const value = asked.stdout?.trim()
-    if (typeof value === 'string' && /^https?:\/\//.test(value)) return value.replace(/\/+$/, '')
+    const asked = await run('pnpm', ['config', 'get', 'registry'], dir ?? process.cwd(), 15_000)
+    const value = asked.output.trim().split(/\r?\n/).pop()?.trim()
+    if (asked.code === 0 && typeof value === 'string' && /^https?:\/\//.test(value)) {
+      return value.replace(/\/+$/, '')
+    }
   } catch { /* pnpm 不在 PATH 就用官方源 */ }
   return DEFAULT_REGISTRY
 }
@@ -108,41 +104,71 @@ export function tarballUrl(name: string, version: string, registry: string): str
   return `${registry.replace(/\/+$/, '')}/${name}/-/${base}-${version}.tgz`
 }
 
+/** 校验目标目录严格落在 profile/node_modules 安全边界内。 */
+export function safePackageDir(dir: string, name: string): string | null {
+  if (!SAFE_NAME.test(name)) return null
+  const root = resolve(dir, 'node_modules')
+  const dest = resolve(root, name)
+  if (!dest.startsWith(root + sep)) return null
+  return dest
+}
+
+/** 带超时的 tarball 下载。 */
+async function downloadTarball(url: string, timeoutMs = 60_000): Promise<ArrayBuffer> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, timeoutMs)
+  try {
+    const response = await fetch(url, { signal: controller.signal })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return await response.arrayBuffer()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * 把包装到指定版本：下载 tarball → 解压 → 覆盖包目录 → 刷新 lockfile。
- *
- * 只覆盖文件、不删目录，所以运行中的 DSH 占着的文件旁边的内容不会被清掉。
  * @param name - 包名。
  * @param target - 目标版本。
+ * @param options - clean 为 true 时先清理损坏残留目录再重装。
  * @returns 是否装成，以及给人看的说明。
  */
-export async function directUpdate(name: string, target: string): Promise<{ ok: boolean; detail: string }> {
+export async function directUpdate(
+  name: string,
+  target: string,
+  options: { clean?: boolean } = {},
+): Promise<{ ok: boolean; detail: string }> {
   const dir = profileDir()
   if (dir === null) return { ok: false, detail: '找不到 profile 目录' }
   if (!SAFE_NAME.test(name) || !SAFE_VERSION.test(target)) {
     return { ok: false, detail: `包名或版本不合法：${name}@${target}` }
   }
-  if (installedVersion(dir, name) === target) return { ok: true, detail: `${name}@${target} 已是目标版本` }
-  const url = tarballUrl(name, target, readRegistry())
+  const dest = safePackageDir(dir, name)
+  if (dest === null) return { ok: false, detail: `包目录超出安全边界：${name}` }
+  if (options.clean !== true && installedVersion(dir, name) === target) {
+    return { ok: true, detail: `${name}@${target} 已是目标版本` }
+  }
+  const url = tarballUrl(name, target, await readRegistry())
   let body: ArrayBuffer
   try {
-    const response = await fetch(url)
-    if (!response.ok) return { ok: false, detail: `下载失败 HTTP ${response.status}：${url}` }
-    body = await response.arrayBuffer()
+    body = await downloadTarball(url)
   } catch (error) {
-    return { ok: false, detail: `下载失败：${String(error)}（${url}）` }
+    return { ok: false, detail: `下载失败：${error instanceof Error ? error.message : String(error)}（${url}）` }
+  }
+  if (options.clean === true) {
+    try {
+      rmSync(dest, { recursive: true, force: true })
+    } catch (error) {
+      return { ok: false, detail: `清理残留目录失败：${error instanceof Error ? error.message : String(error)}` }
+    }
   }
   const work = mkdtempSync(join(tmpdir(), 'dsh-updater-'))
   try {
     const archive = join(work, 'package.tgz')
     writeFileSync(archive, Buffer.from(body))
-    // 直接解到包目录：--strip-components=1 去掉 tar 里的 package/ 前缀。
-    // 不用 fs.cpSync 复制：实测在这台机器上它会连带整个 node 进程崩溃（0xC0000409）。
-    const dest = join(dir, 'node_modules', name)
     mkdirSync(dest, { recursive: true })
     const unpacked = await run('tar', ['xzf', archive, '-C', dest, '--strip-components=1'], work, 120_000)
     if (unpacked.code !== 0) {
-      // 运行中的 DSH 会占住个别文件（实测 archify 的 skills 目录），覆盖安装装不完。
       const locked = /Permission denied|拒绝访问|being used/i.test(unpacked.output)
       return {
         ok: false,
@@ -156,9 +182,11 @@ export async function directUpdate(name: string, target: string): Promise<{ ok: 
   }
   const installed = installedVersion(dir, name)
   if (installed !== target) return { ok: false, detail: `装完是 ${installed ?? '未知版本'}，不是 ${target}` }
-  setDependency(name, target)
-  // 只刷新 lockfile，不重链 node_modules：重链才是撞文件锁的那一步。
+  const depSaved = setDependency(name, target)
   const lock = await run('pnpm', ['install', '--lockfile-only', '--reporter=append-only'], dir, 120_000)
-  const note = lock.code === 0 ? '' : `；lockfile 未刷新（退出码 ${lock.code}）`
-  return { ok: true, detail: `${name}@${target} 已覆盖安装，重启 DSH 后生效${note}` }
+  const notes: string[] = []
+  if (!depSaved) notes.push('package.json 依赖行未写回')
+  if (lock.code !== 0) notes.push(`lockfile 未刷新（退出码 ${lock.code}）`)
+  const suffix = notes.length === 0 ? '' : `；${notes.join('，')}`
+  return { ok: true, detail: `${name}@${target} 已${options.clean === true ? '清理并重新' : '覆盖'}安装，重启 DSH 后生效${suffix}` }
 }

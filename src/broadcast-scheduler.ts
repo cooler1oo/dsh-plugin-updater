@@ -116,7 +116,17 @@ export async function collectNotes(
 export function successesOn(outcomes: UpdateOutcome[], date: string): UpdateOutcome[] {
   const match = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(date)
   if (match === null) return []
-  const [, y, m, d] = match
-  const prefix = `${y}-${String(Number(m)).padStart(2, '0')}-${String(Number(d)).padStart(2, '0')}`
-  return outcomes.filter(o => o.result === 'succeeded' && o.finishedAt.startsWith(prefix))
+  const targetYear = Number(match[1])
+  const targetMonth = Number(match[2])
+  const targetDay = Number(match[3])
+  return outcomes.filter(o => {
+    if (o.result !== 'succeeded') return false
+    // 回退记录不属于新版本更新，不混入每日更新播报。
+    if (o.note === '回退') return false
+    const at = new Date(o.finishedAt)
+    if (Number.isNaN(at.getTime())) return false
+    return at.getFullYear() === targetYear
+      && at.getMonth() + 1 === targetMonth
+      && at.getDate() === targetDay
+  })
 }

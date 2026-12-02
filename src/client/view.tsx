@@ -1,12 +1,16 @@
 /**
  * 插件更新台的面板视图。
  *
- * 四块界面：概览卡片、可更新列表、配置面板、播报阅读。
+ * 五块界面：概览与实时日志、可更新与成功记录列表、配置面板、播报阅读、诊断日志。
  */
 import { useCallback, useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdateItem, UpdaterConfig } from '../types.ts'
-import { fetchStatus, fetchBroadcast, fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig } from './api.ts'
+import {
+  fetchStatus, fetchBroadcast, fetchBroadcastDates, fetchBroadcastUnread, markBroadcastRead,
+  fetchLogs, fetchModels, updatePlugin, updateAll, rollbackPlugin, refresh, patchConfig,
+} from './api.ts'
 import type { ProviderCatalog } from '../llm.ts'
 import { LiveLog, SuccessRecords } from './records.tsx'
 import { formatLocalDate, formatLocalDateTime, formatLogLine } from './format.ts'
@@ -19,6 +23,9 @@ export function UpdaterIcon(): JSX.Element {
 /** 顶部标签页。 */
 type Tab = 'overview' | 'list' | 'config' | 'news' | 'logs'
 
+/** 面板自动轮询状态的周期（毫秒），保证后台巡查产生的日志能实时显示。 */
+const STATUS_POLL_MS = 15_000
+
 /** 主面板。 */
 export function UpdaterPanel(): JSX.Element {
   const [tab, setTab] = useState<Tab>('overview')
@@ -28,13 +35,17 @@ export function UpdaterPanel(): JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [news, setNews] = useState<{ date: string; content: string } | null>(null)
+  const [newsDates, setNewsDates] = useState<string[]>([])
+  const [selectedNewsDate, setSelectedNewsDate] = useState<string>('')
+  const [newsLoading, setNewsLoading] = useState(false)
+  const [unreadNewsDate, setUnreadNewsDate] = useState<string | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
   const [restart, setRestart] = useState<{ name: string; target: string } | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [models, setModels] = useState<ProviderCatalog[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (preserveError = false): Promise<void> => {
     try {
       const data = await fetchStatus()
       setSnapshot(data.snapshot)
@@ -42,16 +53,64 @@ export function UpdaterPanel(): JSX.Element {
       setHistory(data.history ?? [])
       setPending(data.pending ?? null)
       setRestart(data.restart ?? null)
-      setError(null)
+      if (!preserveError) setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
   }, [])
 
-  useEffect(() => { void load() }, [load])
+  // 首次挂载拉取状态并启动周期刷新，实时同步后台巡查结果。
+  useEffect(() => {
+    void load()
+    const timer = setInterval(() => { void load(true) }, STATUS_POLL_MS)
+    return () => { clearInterval(timer) }
+  }, [load])
+
+  // 首次打开时检查当天是否有未读播报。
+  useEffect(() => {
+    void fetchBroadcastUnread()
+      .then(res => { setUnreadNewsDate(res.unread && res.date !== null ? res.date : null) })
+      .catch(() => undefined)
+  }, [])
+
+  const acknowledgeBroadcast = useCallback(async (date: string): Promise<void> => {
+    setUnreadNewsDate(prev => (prev === date ? null : prev))
+    try {
+      await markBroadcastRead(date)
+    } catch {
+      // 标记已读失败不影响正常阅读。
+    }
+  }, [])
+
+  const loadBroadcastFor = useCallback(async (date?: string): Promise<void> => {
+    setNewsLoading(true)
+    try {
+      const [datesRes, content] = await Promise.all([
+        fetchBroadcastDates().catch(() => ({ dates: [] as string[] })),
+        fetchBroadcast(date),
+      ])
+      setNewsDates(datesRes.dates ?? [])
+      setNews(content)
+      if (content !== null) {
+        setSelectedNewsDate(content.date)
+        if (unreadNewsDate === content.date) void acknowledgeBroadcast(content.date)
+      } else if (date !== undefined) {
+        setSelectedNewsDate(date)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setNewsLoading(false)
+    }
+  }, [unreadNewsDate, acknowledgeBroadcast])
 
   // 切到诊断页时才去拉日志，避免每次打开面板都多打一次请求。
   useEffect(() => { if (tab === 'logs') void onLoadLogs() }, [tab])
+
+  // 切到播报页时自动加载历史日期列表与最新播报。
+  useEffect(() => {
+    if (tab === 'news') void loadBroadcastFor(selectedNewsDate === '' ? undefined : selectedNewsDate)
+  }, [tab])
 
   // 设置页要列举提供商与模型；读不到就当空列表，允许手动填写。
   useEffect(() => {
@@ -66,32 +125,61 @@ export function UpdaterPanel(): JSX.Element {
     return () => { clearTimeout(timer) }
   }, [notice])
 
+  const showNotice = useCallback((message: string): void => {
+    if (config?.notifyMode === 'silent') return
+    setNotice(message)
+  }, [config?.notifyMode])
+
   const onUpdate = async (name: string): Promise<void> => {
     setBusy(name)
+    setError(null)
     try {
       const res = await updatePlugin(name)
-      if (!res.ok) setError(res.message ?? '更新失败')
-      await load()
+      if (!res.ok) {
+        setError(res.message ?? '更新失败')
+        await load(true)
+      } else {
+        if (res.message !== undefined && res.message !== '') showNotice(res.message)
+        await load(false)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
   }
 
   const onUpdateAll = async (): Promise<void> => {
     setBusy('__all__')
+    setError(null)
     try {
       const res = await updateAll()
-      if (!res.ok) setError(res.message ?? '更新失败')
-      await load()
+      if (!res.ok) {
+        setError(res.message ?? '更新失败')
+        await load(true)
+      } else {
+        showNotice(`已完成 ${res.done} 个插件更新`)
+        await load(false)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
   }
 
   const onRollback = async (name: string): Promise<void> => {
+    const confirmed = window.confirm('确定回退 ' + name + ' 到上一版本吗？已装版本会退回旧版，可能需要重启 DSH 才能生效。')
+    if (!confirmed) return
     setBusy(name)
+    setError(null)
     try {
       const res = await rollbackPlugin(name)
-      if (!res.ok) setError(res.message ?? '回退失败')
-      await load()
+      if (!res.ok) {
+        setError(res.message ?? '回退失败')
+        await load(true)
+      } else {
+        showNotice(res.message ?? ('已回退 ' + name))
+        await load(false)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
   }
 
@@ -100,12 +188,20 @@ export function UpdaterPanel(): JSX.Element {
     try {
       const res = await refresh()
       setSnapshot(res.snapshot)
+      setError(null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
   }
 
   const onChange = async (patch: Partial<UpdaterConfig>): Promise<void> => {
-    const res = await patchConfig(patch)
-    setConfig(res.config)
+    try {
+      const res = await patchConfig(patch)
+      setConfig(res.config)
+      setError(null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
   }
 
   const onLoadLogs = async (): Promise<void> => {
@@ -117,10 +213,9 @@ export function UpdaterPanel(): JSX.Element {
     }
   }
 
-  const onOpenNews = async (): Promise<void> => {
-    const data = await fetchBroadcast()
-    if (data === null) setError('还没有生成播报')
-    else { setNews(data); setTab('news') }
+  const onOpenNews = async (date?: string): Promise<void> => {
+    setTab('news')
+    await loadBroadcastFor(date)
   }
 
   if (error !== null && snapshot === null) {
@@ -129,7 +224,6 @@ export function UpdaterPanel(): JSX.Element {
 
   const items = snapshot?.items ?? []
   const count = items.length
-  // 设置页的模型选项：没读到时只留「自定义」入口，不挡住手填。
   const providers = models ?? []
   const currentProvider = providers.find(p => p.id === config?.broadcastProvider) ?? null
   const checkedLabel = snapshot === null || snapshot.checkedAt.startsWith('1970')
@@ -137,6 +231,7 @@ export function UpdaterPanel(): JSX.Element {
     : formatLocalDateTime(snapshot.checkedAt)
   const okCount = history.filter(h => h.result === 'succeeded').length
   const failCount = history.filter(h => h.result === 'failed').length
+  const silent = config?.notifyMode === 'silent'
 
   return (
     <div className="upd-root">
@@ -151,11 +246,24 @@ export function UpdaterPanel(): JSX.Element {
         {TABS.map(([key, label]) => (
           <button key={key} className="upd-btn"
             style={tab === key ? { borderColor: '#ff3d6e', color: '#ff7a9c' } : undefined}
-            onClick={() => { setTab(key) }}>{label}</button>
+            onClick={() => { setTab(key) }}>
+            {label}{key === 'news' && unreadNewsDate !== null ? ' · 新' : ''}
+          </button>
         ))}
       </div>
 
-      {notice !== null ? <div className="upd-notice">{notice}</div> : null}
+      {!silent && unreadNewsDate !== null ? (
+        <div className="upd-card" style={{ marginBottom: 14, borderColor: '#ff3d6e' }}>
+          <div className="upd-label">今日播报已生成</div>
+          <div className="upd-name" style={{ marginTop: 4 }}>{formatLocalDate(unreadNewsDate)} 插件更新播报</div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <button className="upd-btn primary" onClick={() => { void onOpenNews(unreadNewsDate) }}>立即查看</button>
+            <button className="upd-btn" onClick={() => { void acknowledgeBroadcast(unreadNewsDate) }}>知道了</button>
+          </div>
+        </div>
+      ) : null}
+
+      {!silent && notice !== null ? <div className="upd-notice">{notice}</div> : null}
       {error !== null && snapshot !== null ? <div className="upd-notice err">{error}</div> : null}
 
       {restart !== null ? (
@@ -219,7 +327,7 @@ export function UpdaterPanel(): JSX.Element {
           ))}
           {count === 0 ? <div className="upd-muted">没有可更新的插件</div> : null}
           <div className="upd-sec">更新成功记录</div>
-          <SuccessRecords entries={history} onNotice={setNotice} onError={setError} onDone={load} />
+          <SuccessRecords entries={history} onNotice={showNotice} onError={setError} onDone={async () => { await load(true) }} />
         </div>
       ) : null}
 
@@ -230,12 +338,16 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ autoUpdate: v }) }} />
           <Toggle label="优先直装" hint="只覆盖目标插件自己的文件，不动其它插件（运行中更不容易失败）" value={config.preferDirect}
             onChange={(v) => { void onChange({ preferDirect: v }) }} />
-          <NumberField label="检查间隔" hint="两次检查之间等待的秒数（最短 10 秒）" value={config.checkIntervalSeconds}
+          <NumberField label="检查间隔" hint="两次检查之间等待的秒数（10–86400 秒，失焦或回车生效）" value={config.checkIntervalSeconds}
             onChange={(v) => { void onChange({ checkIntervalSeconds: v }) }} />
-          <TextField label="活动时段" hint="该时段外不检查也不更新" value={config.activeWindow}
+          <TextField label="活动时段" hint="该时段外不检查也不更新（格式 HH:MM-HH:MM，失焦或回车生效）" value={config.activeWindow}
             onChange={(v) => { void onChange({ activeWindow: v }) }} />
           <RetentionField value={config.historyRetentionDays}
             onChange={(v) => { void onChange({ historyRetentionDays: v }) }} />
+          <SelectField label="通知方式" hint="横幅展示操作与未读播报提醒；静默模式仅保留错误提示"
+            value={config.notifyMode}
+            options={[{ value: 'banner', label: '横幅提醒' }, { value: 'silent', label: '静默' }]}
+            onChange={(v) => { void onChange({ notifyMode: v as UpdaterConfig['notifyMode'] }) }} />
 
           <div className="upd-sec">高级设置</div>
           <Toggle label="允许自动重启 DSH" hint="部分插件被占用时只有重启才能替换" value={config.allowRestart}
@@ -244,7 +356,7 @@ export function UpdaterPanel(): JSX.Element {
             onChange={(v) => { void onChange({ restartWhenIdleOnly: v }) }} />
           <Toggle label="重启时隐藏窗口" hint="尽量减少前台闪动" value={config.hideWindowOnRestart}
             onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
-          <TextField label="播报生成时间" hint="每天在这个时刻撰写播报" value={config.broadcastTime}
+          <TextField label="播报生成时间" hint="每天在这个时刻撰写播报（24 小时制 HH:MM，失焦或回车生效）" value={config.broadcastTime}
             onChange={(v) => { void onChange({ broadcastTime: v }) }} />
           <SelectField label="模型提供商"
             hint={models === null ? '正在读取 DSH 可用的提供商…' : providers.length === 0 ? '没读到 DSH 的提供商，可直接填模型标识' : '列出 DSH 当前可用的提供商'}
@@ -259,7 +371,7 @@ export function UpdaterPanel(): JSX.Element {
             <>
               <TextField label="接口地址" hint="OpenAI 兼容的 base URL，如 https://api.openai.com/v1"
                 value={config.broadcastCustomBaseUrl} onChange={(v) => { void onChange({ broadcastCustomBaseUrl: v }) }} />
-              <TextField label="API 密钥" hint="只写进本机配置文件，不会提交到仓库"
+              <TextField label="API 密钥" hint="只写进本机配置文件，不会提交到仓库（失焦或回车保存）" secret
                 value={config.broadcastCustomApiKey} onChange={(v) => { void onChange({ broadcastCustomApiKey: v }) }} />
               <TextField label="模型标识" hint="接口那边登记的模型名，如 gpt-4o-mini"
                 value={config.broadcastModel} onChange={(v) => { void onChange({ broadcastModel: v }) }} />
@@ -276,7 +388,7 @@ export function UpdaterPanel(): JSX.Element {
           <SelectField label="思考强度" hint="撰写播报属于改写任务，低即可"
             value={config.broadcastReasoningEffort}
             options={['off', 'low', 'medium', 'high', 'max'].map(v => ({ value: v, label: v }))}
-            onChange={(v) => { void onChange({ broadcastReasoningEffort: v }) }} />
+            onChange={(v) => { void onChange({ broadcastReasoningEffort: v as UpdaterConfig['broadcastReasoningEffort'] }) }} />
           <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
             onChange={(v) => { void onChange({ autoRollback: v }) }} />
         </div>
@@ -293,14 +405,33 @@ export function UpdaterPanel(): JSX.Element {
       ) : null}
 
       {tab === 'news' ? (
-        news === null
-          ? <div className="upd-muted">还没有生成播报</div>
-          : <div>
+        <div>
+          {newsDates.length > 0 ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+              <span className="upd-label">历史播报：</span>
+              <select className="upd-input" value={selectedNewsDate}
+                onChange={e => {
+                  const next = e.target.value
+                  setSelectedNewsDate(next)
+                  void loadBroadcastFor(next)
+                }}>
+                {newsDates.map(d => <option key={d} value={d}>{formatLocalDate(d)}</option>)}
+              </select>
+            </div>
+          ) : null}
+          {newsLoading ? (
+            <div className="upd-muted">正在读取播报…</div>
+          ) : news === null ? (
+            <div className="upd-muted">还没有生成播报</div>
+          ) : (
+            <div>
               <div className="upd-label" style={{ marginBottom: 8 }}>播报日期：{formatLocalDate(news.date)}</div>
               <div className="upd-news">
                 {news.content.split('\n').map((line, i) => <NewsLine key={i} line={line} />)}
               </div>
             </div>
+          )}
+        </div>
       ) : null}
     </div>
   )
@@ -345,15 +476,29 @@ function Toggle({ label, hint, value, onChange }: {
   )
 }
 
-/** 数字输入。 */
+/** 数字输入：本地草稿态，失焦或按回车时提交，避免输入中途被夹取打断。 */
 function NumberField({ label, hint, value, onChange }: {
   label: string; hint: string; value: number; onChange: (v: number) => void
 }): JSX.Element {
+  const [draft, setDraft] = useState(String(value))
+  useEffect(() => { setDraft(String(value)) }, [value])
+
+  const commit = (): void => {
+    const parsed = Number(draft.trim())
+    if (draft.trim() === '' || !Number.isFinite(parsed)) {
+      setDraft(String(value))
+      return
+    }
+    if (parsed !== value) onChange(parsed)
+  }
+
   return (
     <div className="upd-cfg">
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
-      <input className="upd-input" style={{ width: 80 }} type="number" value={value}
-        onChange={e => { onChange(Number(e.target.value)) }} />
+      <input className="upd-input" style={{ width: 88 }} type="number" value={draft}
+        onChange={e => { setDraft(e.target.value) }}
+        onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur() } }} />
     </div>
   )
 }
@@ -367,6 +512,11 @@ function RetentionField({ value, onChange }: {
   const [touched, setTouched] = useState(false)
   const parsed = Number(draft)
   const valid = Number.isInteger(parsed) && parsed >= 7 && parsed <= 365
+
+  useEffect(() => {
+    setMode(value === 14 || value === 30 ? String(value) : 'custom')
+    setDraft(String(value))
+  }, [value])
 
   const select = (next: string): void => {
     setMode(next)
@@ -399,15 +549,24 @@ function RetentionField({ value, onChange }: {
   )
 }
 
-/** 文本输入。 */
-function TextField({ label, hint, value, onChange }: {
-  label: string; hint: string; value: string; onChange: (v: string) => void
+/** 文本输入：本地草稿态，失焦或按回车时提交；支持密钥遮罩。 */
+function TextField({ label, hint, value, secret = false, onChange }: {
+  label: string; hint: string; value: string; secret?: boolean; onChange: (v: string) => void
 }): JSX.Element {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => { setDraft(value) }, [value])
+
+  const commit = (): void => {
+    if (draft !== value) onChange(draft)
+  }
+
   return (
     <div className="upd-cfg">
       <div><div>{label}</div><div className="upd-cfg-hint">{hint}</div></div>
-      <input className="upd-input" style={{ width: 160 }} value={value}
-        onChange={e => { onChange(e.target.value) }} />
+      <input className="upd-input" style={{ width: 160 }} type={secret ? 'password' : 'text'} value={draft}
+        onChange={e => { setDraft(e.target.value) }}
+        onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur() } }} />
     </div>
   )
 }
@@ -427,14 +586,28 @@ function SelectField({ label, hint, value, options, onChange }: {
   )
 }
 
+/** 渲染行内加粗（**text**）与行内代码（`code`）。 */
+function renderInline(text: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={idx} style={{ background: '#11223d', padding: '1px 4px', borderRadius: 4 }}>{part.slice(1, -1)}</code>
+    }
+    return part
+  })
+}
+
 /** 极简 Markdown 行渲染。 */
 function NewsLine({ line }: { line: string }): JSX.Element {
-  if (line.startsWith('#### ')) return <h4>{line.slice(5)}</h4>
-  if (line.startsWith('### ')) return <h3>{line.slice(4)}</h3>
-  if (line.startsWith('## ')) return <h2>{line.slice(3)}</h2>
-  if (line.startsWith('# ')) return <h1>{line.slice(2)}</h1>
-  if (line.startsWith('- ')) return <li>{line.slice(2)}</li>
+  if (line.startsWith('#### ')) return <h4>{renderInline(line.slice(5))}</h4>
+  if (line.startsWith('### ')) return <h3>{renderInline(line.slice(4))}</h3>
+  if (line.startsWith('## ')) return <h2>{renderInline(line.slice(3))}</h2>
+  if (line.startsWith('# ')) return <h1>{renderInline(line.slice(2))}</h1>
+  if (line.startsWith('- ')) return <div style={{ paddingLeft: 12 }}>• {renderInline(line.slice(2))}</div>
   if (line.trim() === '') return <div style={{ height: 6 }} />
   if (line.startsWith('---')) return <hr style={{ border: 0, borderTop: '1px solid #1b3050', margin: '14px 0' }} />
-  return <p>{line}</p>
+  return <p>{renderInline(line)}</p>
 }

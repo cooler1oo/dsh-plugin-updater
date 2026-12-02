@@ -94,7 +94,7 @@ export async function resume(store: StateStore, actions: MachineActions): Promis
     return relaunching
   }
 
-  if (state.phase === 'relaunching') {
+  if (state.phase === 'stopping' || state.phase === 'relaunching') {
     const updating = progress(state, 'updating')
     await store.save(updating)
     return continueFrom(state.packageName, updating, store, actions)

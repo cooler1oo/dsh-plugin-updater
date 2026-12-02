@@ -71,7 +71,15 @@ export function mergeExemption(content: string, name: string, version: string): 
     const absolute = anchor + 1 + matchIndex
     const line = lines[absolute]
     if (line === undefined) return { content, changed: false, reason: '定位排除行失败' }
-    if (line.includes(version)) return { content, changed: false }
+    const itemMatch = /^\s*-\s*(.+?)\s*$/.exec(line)
+    const rawItem = itemMatch?.[1]?.replace(/^['"]|['"]$/g, '') ?? ''
+    const existingVersions = rawItem
+      .split('||')
+      .map((part, idx) => {
+        const trimmed = part.trim()
+        return idx === 0 && trimmed.startsWith(`${name}@`) ? trimmed.slice(name.length + 1) : trimmed
+      })
+    if (existingVersions.includes(version)) return { content, changed: false }
     const quote = line.includes("'") ? "'" : (line.includes('"') ? '"' : null)
     if (quote !== null) {
       const closing = line.lastIndexOf(quote)

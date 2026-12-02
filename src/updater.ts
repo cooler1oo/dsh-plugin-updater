@@ -174,7 +174,21 @@ export async function updateOne(
 
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const state = await api.poll(started.operationId)
+    let state: Awaited<ReturnType<UpdateApi['poll']>>
+    try {
+      state = await api.poll(started.operationId)
+    } catch (error) {
+      return {
+        ...base,
+        result: 'failed',
+        finishedAt: new Date().toISOString(),
+        failure: {
+          code: FAILURE_CODE.updateFailed,
+          message: error instanceof Error ? error.message : String(error),
+          retryable: true,
+        },
+      }
+    }
     if (state.state === 'succeeded') {
       return { ...base, to: state.installedVersion ?? base.to, result: 'succeeded', finishedAt: new Date().toISOString() }
     }

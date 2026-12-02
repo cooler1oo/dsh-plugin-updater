@@ -13,6 +13,7 @@ import { drainProbe, verdict } from './deferred.ts'
 import { applyExemption } from './exemption.ts'
 import { statusOf } from './updater.ts'
 import { outcome as classifyFailure } from './failure.ts'
+import { maybeRollbackAfterUpdate } from './rollback.ts'
 import { logInfo } from './log.ts'
 
 /**
@@ -251,9 +252,19 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     // 进程占用的原生模块就改名失败，直装只动有变化的包。
     let final: UpdateOutcome = outcome
     const action = classifyFailure(outcome.failure)
-    // reinstall 分类不在这里执行：市场说「没装」说明插件目录已被清空，pnpm 直装只会
-    // 再撞一次「目录不是空的」（os error 145）。重装交给市场重装或重启时的启动修复。
-    if (outcome.result === 'failed' && item.target !== null && action !== 'restart' && action !== 'reinstall') {
+    if (outcome.result === 'failed' && item.target !== null && action === 'reinstall' && pnpm.reinstall !== undefined) {
+      // 目录残留或包损坏：仅通过带安全边界校验的清理重装通道恢复，避免普通覆盖再撞 ENOTEMPTY。
+      const rebuilt = await pnpm.reinstall(name, item.target)
+      log(`清理并重新直装 ${name}@${item.target}：${rebuilt.ok ? '成功' : '失败'} ${rebuilt.detail}`)
+      if (rebuilt.ok) {
+        final = {
+          name, from: outcome.from, to: item.target, result: 'succeeded',
+          note: '原目录损坏，已清理残留并重新直装，重启 DSH 后生效',
+          finishedAt: new Date().toISOString(),
+          ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
+        }
+      }
+    } else if (outcome.result === 'failed' && item.target !== null && action !== 'restart' && action !== 'reinstall') {
       const direct = await pnpm.install(name, item.target)
       log(`pnpm 直装兜底 ${name}@${item.target}：${direct.ok ? '成功' : '失败'} ${direct.detail}`)
       if (direct.ok) {
@@ -262,6 +273,35 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
           note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
           finishedAt: new Date().toISOString(),
           ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
+        }
+      }
+    }
+
+    // 若配置开启自动回退且更新失败后检测到插件处于损坏状态，先尝试自动回退到更新前版本。
+    if (final.result === 'failed' && state.config.autoRollback && market.isBroken !== undefined) {
+      const autoRolled = await maybeRollbackAfterUpdate(
+        {
+          isBroken: (pkg) => market.isBroken!(pkg),
+          rollback: async (pkg) => {
+            if (final.operationId !== undefined) {
+              const viaMarket = await market.rollback(final.operationId)
+              if (viaMarket.ok) return viaMarket
+            }
+            if (item.installed !== '') {
+              const back = await pnpm.install(pkg, item.installed)
+              return back.ok ? { ok: true } : { ok: false, message: back.detail }
+            }
+            return { ok: false, message: '缺少可回退的旧版本' }
+          },
+        },
+        name,
+        final.failure,
+        state.config.autoRollback,
+      )
+      if (autoRolled !== null) {
+        log(`异常自动回退 ${name}：${autoRolled.result}${autoRolled.message === undefined ? '' : ` ${autoRolled.message}`}`)
+        if (autoRolled.result === 'succeeded') {
+          final = { ...final, note: `更新失败且插件损坏，已自动回退到 ${item.installed || '上一版本'}` }
         }
       }
     }

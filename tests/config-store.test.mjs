@@ -56,32 +56,33 @@ test('patch 合并变更、返回完整配置，并按旧格式落盘', () => {
   )
 })
 
-test('patch 拒绝非法值：回落默认值，未提供的项保留当前值', () => {
+test('patch 拒绝非法值：保留当前有效值，未提供的项也保留当前值', () => {
   const dir = freshDir()
   const store = new ConfigStore()
   store.load()
-  store.patch({ allowRestart: false, activeWindow: '09:00-18:00' })
+  store.patch({ allowRestart: false, activeWindow: '09:00-18:00', checkIntervalSeconds: 120 })
   const next = store.patch({
-    allowRestart: 'yes', checkIntervalSeconds: 'abc', activeWindow: 5,
-    notifyMode: 'loud', broadcastModel: null, bogusKey: 1,
+    allowRestart: 'yes', checkIntervalSeconds: 'abc', activeWindow: 'invalid',
+    notifyMode: 'loud', broadcastModel: null, broadcastReasoningEffort: 'extreme', bogusKey: 1,
   })
-  assert.equal(next.allowRestart, DEFAULT_CONFIG.allowRestart)
-  assert.equal(next.checkIntervalSeconds, DEFAULT_CONFIG.checkIntervalSeconds)
-  assert.equal(next.activeWindow, DEFAULT_CONFIG.activeWindow)
+  assert.equal(next.allowRestart, false)
+  assert.equal(next.checkIntervalSeconds, 120)
+  assert.equal(next.activeWindow, '09:00-18:00')
   assert.equal(next.notifyMode, 'banner')
   assert.equal(next.broadcastModel, '')
+  assert.equal(next.broadcastReasoningEffort, 'low')
   assert.equal('bogusKey' in next, false)
   assert.equal(readFileSync(join(dir, 'config.json'), 'utf8'), oldFormat(next))
 })
 
-test('patch 校验 broadcastTime 的 HH:MM 格式，全角冒号回落默认值', () => {
+test('patch 校验 broadcastTime 的 HH:MM 格式，非法值保留当前值', () => {
   const dir = freshDir()
   const store = new ConfigStore()
   store.load()
   assert.equal(store.patch({ broadcastTime: '07:05' }).broadcastTime, '07:05')
   const next = store.patch({ broadcastTime: '23：10' })
-  assert.equal(next.broadcastTime, DEFAULT_CONFIG.broadcastTime)
-  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).broadcastTime, DEFAULT_CONFIG.broadcastTime)
+  assert.equal(next.broadcastTime, '07:05')
+  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).broadcastTime, '07:05')
 })
 
 test('patch 把检查间隔夹进 10..86400', () => {

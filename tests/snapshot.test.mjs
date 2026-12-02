@@ -1,34 +1,31 @@
-/**
- * 状态快照的单元测试。
- *
- * 只测外部可观察行为：给一次检测结果，断言快照暴露的公开数据正确。
- */
+/** 运行期状态 UpdaterState 的单元测试（调用生产代码）。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { UpdaterState } from '../lib/test/state.js'
+import { DEFAULT_CONFIG } from '../lib/test/config.js'
 
-/** 复制自 src/types.ts 的形状，仅在测试内使用。 */
-const makeSnapshot = (items) => ({
-  checkedAt: new Date('2026-11-30T10:00:00Z').toISOString(),
-  items,
-  total: 25,
+test('初始快照为空列表且计数为零', () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  assert.equal(state.snapshot.items.length, 0)
+  assert.equal(state.snapshot.total, 0)
 })
 
-test('空列表时计数为零', () => {
-  const snap = makeSnapshot([])
-  assert.equal(snap.items.length, 0)
-  assert.equal(snap.total, 25)
-})
-
-test('有更新项时保留版本与暂缓标记', () => {
-  const snap = makeSnapshot([
-    { name: 'billion-context', source: 'npm', installed: '0.1.217', target: '0.1.218', held: true, heldUntil: '2026-11-30T13:52:42Z' },
-  ])
-  assert.equal(snap.items.length, 1)
-  assert.equal(snap.items[0].name, 'billion-context')
-  assert.equal(snap.items[0].held, true)
+test('写入快照后保留版本与暂缓标记', () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  state.setSnapshot({
+    checkedAt: '2026-11-30T10:00:00.000Z',
+    total: 25,
+    items: [
+      { name: 'billion-context', source: 'npm', installed: '0.1.217', target: '0.1.218', held: true, heldUntil: '2026-11-30T13:52:42Z' },
+    ],
+  })
+  assert.equal(state.snapshot.items.length, 1)
+  assert.equal(state.snapshot.items[0].name, 'billion-context')
+  assert.equal(state.snapshot.items[0].held, true)
 })
 
 test('检测失败时快照带错误信息', () => {
-  const snap = { ...makeSnapshot([]), error: 'DSH 未运行' }
-  assert.equal(snap.error, 'DSH 未运行')
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  state.setSnapshot({ checkedAt: '2026-11-30T10:00:00.000Z', items: [], total: 0, error: 'DSH 未运行' })
+  assert.equal(state.snapshot.error, 'DSH 未运行')
 })

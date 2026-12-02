@@ -239,10 +239,10 @@ export async function fetchOperationState(operationId: string): Promise<{ state:
  * @returns 是否成功。
  */
 export async function rollbackOperation(operationId: string): Promise<{ ok: boolean; message?: string }> {
-  const res = await fetch(`${baseUrl()}/dsh-market/api/v1/rollback`, {
+  const res = await fetchWithTimeout(`${baseUrl()}/dsh-market/api/v1/rollback`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ operationId }),
-  })
+  }, 30000)
   if (!res.ok) {
     const body = await res.json().catch(() => null) as { error?: string } | null
     return { ok: false, message: body?.error ?? `HTTP ${res.status}` }

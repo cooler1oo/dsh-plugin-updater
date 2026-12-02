@@ -1,12 +1,27 @@
 /**
- * 播报文件的读写与补写。
+ * 播报文件的读写、历史日期扫描、待补写与已读状态。
  *
  * 播报是运行期产物，写插件数据目录，不进 Git 仓库。
  * 每天一个文件；生成失败时保留"待补写"标记，下次启动补。
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { dataDir } from './state-file.ts'
+
+/** 合法中文播报日期格式，如 `2026年11月30日`。 */
+const BROADCAST_DATE_RE = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/
+
+/** 播报文件名正则，提取日期部分。 */
+const BROADCAST_FILE_RE = /^(\d{4}年\d{1,2}月\d{1,2}日)-插件更新播报(?:（当日无更新内容）)?\.md$/
+
+/** 校验日期格式，防止路径穿越。 */
+export function isValidBroadcastDate(date: string): boolean {
+  const match = BROADCAST_DATE_RE.exec(date)
+  if (match === null) return false
+  const m = Number(match[2])
+  const d = Number(match[3])
+  return m >= 1 && m <= 12 && d >= 1 && d <= 31
+}
 
 /** 播报目录。 */
 export function broadcastDir(): string {
@@ -46,9 +61,11 @@ export function writeBroadcast(date: string, filename: string, content: string):
  * 读取某天的播报。
  * @param date - 日期。
  * @param filename - 文件名。
- * @returns 正文；不存在时为 null。
+ * @returns 正文；不存在或日期非法时为 null。
  */
 export function readBroadcast(date: string, filename: string): string | null {
+  if (!isValidBroadcastDate(date)) return null
+  if (filename.includes('/') || filename.includes('\\') || filename.includes('..')) return null
   try {
     return readFileSync(join(broadcastDir(), monthOf(date), filename), 'utf8')
   } catch {
@@ -62,8 +79,43 @@ export function readBroadcast(date: string, filename: string): string | null {
  * @returns 有更新版或"当日无更新"版任一存在即为 true。
  */
 export function broadcastExists(date: string): boolean {
+  if (!isValidBroadcastDate(date)) return false
   if (readBroadcast(date, `${date}-插件更新播报.md`) !== null) return true
   return readBroadcast(date, `${date}-插件更新播报（当日无更新内容）.md`) !== null
+}
+
+/** 将中文日期转为可排序的数字键 YYYYMMDD。 */
+function dateSortKey(date: string): number {
+  const match = BROADCAST_DATE_RE.exec(date)
+  if (match === null) return 0
+  return Number(match[1]) * 10000 + Number(match[2]) * 100 + Number(match[3])
+}
+
+/**
+ * 扫描播报目录下全部已落盘的历史播报日期，按时间倒序去重返回。
+ * @returns 日期数组（最新在前）。
+ */
+export function listBroadcastDates(): string[] {
+  const root = broadcastDir()
+  if (!existsSync(root)) return []
+  const dates = new Set<string>()
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const sub = join(root, entry.name)
+      try {
+        for (const file of readdirSync(sub)) {
+          const match = BROADCAST_FILE_RE.exec(file)
+          if (match?.[1] !== undefined) dates.add(match[1])
+        }
+      } catch {
+        // 单个子目录读取失败不影响其它月份。
+      }
+    }
+  } catch {
+    return []
+  }
+  return [...dates].sort((a, b) => dateSortKey(b) - dateSortKey(a))
 }
 
 /** 待补写记录。 */
@@ -111,4 +163,40 @@ export function listPending(): PendingBroadcast[] {
 export function clearPending(date: string): void {
   const next = listPending().filter(p => p.date !== date)
   writeFileSync(pendingPath(), JSON.stringify(next, null, 2) + '\n', 'utf8')
+}
+
+/** 已读播报日期记录路径。 */
+function readStatePath(): string {
+  return join(ensureDir(), '_read.json')
+}
+
+/** 读取已读播报日期列表。 */
+export function listReadBroadcastDates(): string[] {
+  try {
+    const parsed = JSON.parse(readFileSync(readStatePath(), 'utf8')) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && isValidBroadcastDate(item))
+  } catch {
+    return []
+  }
+}
+
+/** 将某天播报标记为已读（保留最近 90 条防止无限增长）。 */
+export function markBroadcastRead(date: string): string[] {
+  if (!isValidBroadcastDate(date)) return listReadBroadcastDates()
+  const current = listReadBroadcastDates()
+  if (current.includes(date)) return current
+  const next = [date, ...current].slice(0, 90)
+  writeFileSync(readStatePath(), JSON.stringify(next, null, 2) + '\n', 'utf8')
+  return next
+}
+
+/**
+ * 判断是否应向用户推送当日未读播报。
+ * @param broadcastDate - 当天存在播报时的日期；没有播报时为 null。
+ * @param readDates - 已读日期集合。
+ */
+export function shouldPushBroadcast(broadcastDate: string | null, readDates: readonly string[]): boolean {
+  if (broadcastDate === null || !isValidBroadcastDate(broadcastDate)) return false
+  return !readDates.includes(broadcastDate)
 }

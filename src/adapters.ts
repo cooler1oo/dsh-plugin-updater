@@ -18,10 +18,11 @@ import { updateOne } from './updater.ts'
 import { directUpdate } from './pnpm-update.ts'
 import { readBundles, restoreBundles, workspaceFile, profileDirs, readDependency, hasPackage } from './profile-file.ts'
 import { createHostActions, setPluginEnabled } from './host-actions.ts'
+import type { HostActionOptions } from './host-actions.ts'
 import { appendEntry } from './history.ts'
 import { createHistoryStore } from './state-file.ts'
 
-/** 市场：检测、更新、操作状态、已装版本、回退。 */
+/** 市场：检测、更新、操作状态、已装版本、回退、健康探针。 */
 export interface MarketAdapter {
   /** 跑一次检测。 */
   detect(): Promise<Snapshot>
@@ -35,12 +36,16 @@ export interface MarketAdapter {
   waitReady(): Promise<boolean>
   /** 回退到某次更新前的恢复点。 */
   rollback(operationId: string): Promise<{ ok: boolean; message?: string }>
+  /** 检测某插件当前是否处于损坏状态（可选，用于异常自动回退）。 */
+  isBroken?(name: string): Promise<boolean>
 }
 
 /** pnpm 直装兜底。 */
 export interface PnpmAdapter {
   /** 把包装到指定版本；包名与版本校验在真实实现里。 */
   install(name: string, target: string): Promise<{ ok: boolean; detail: string }>
+  /** 清理损坏残留目录后重新直装（可选）。 */
+  reinstall?(name: string, target: string): Promise<{ ok: boolean; detail: string }>
 }
 
 /** profile 文件与插件启停。 */
@@ -62,7 +67,7 @@ export interface ProfileAdapter {
   /** 停用插件。 */
   disablePlugin(name: string): Promise<{ ok: boolean; message?: string }>
   /** 重启链路需要的宿主动作（含启用插件）。 */
-  hostActions(): MachineActions
+  hostActions(options?: HostActionOptions): MachineActions
 }
 
 /** 更新历史。 */
@@ -94,6 +99,13 @@ function createMarketAdapter(): MarketAdapter {
     installedVersions: () => fetchInstalledVersions(),
     waitReady: () => waitForMarketReady(),
     rollback: (operationId) => rollbackOperation(operationId),
+    isBroken: async (name: string) => {
+      // 如果包在 node_modules 中缺失 package.json 或已装版本表里丢失，视为已损坏。
+      if (!hasPackage(name)) return true
+      const versions = await fetchInstalledVersions()
+      if (versions === null) return false
+      return versions[name] === undefined
+    },
   }
 }
 
@@ -101,12 +113,12 @@ function createMarketAdapter(): MarketAdapter {
 function createPnpmAdapter(): PnpmAdapter {
   return {
     install: (name, target) => directUpdate(name, target),
+    reinstall: (name, target) => directUpdate(name, target, { clean: true }),
   }
 }
 
 /** 真实 profile 适配器。 */
 function createProfileAdapter(): ProfileAdapter {
-  const host = createHostActions()
   return {
     workspaceFile,
     profileDirs,
@@ -116,7 +128,7 @@ function createProfileAdapter(): ProfileAdapter {
     restoreBundles,
     enablePlugin: (name) => setPluginEnabled(name, true),
     disablePlugin: (name) => setPluginEnabled(name, false),
-    hostActions: () => host,
+    hostActions: (options) => createHostActions(options),
   }
 }
 

@@ -374,7 +374,7 @@ test('createAdapters 装配四类适配器，方法可调用', () => {
     assert.equal(typeof adapters.market[method], 'function', 'market.' + method)
   }
   assert.equal(typeof adapters.pnpm.install, 'function')
-  assert.equal('reinstall' in adapters.pnpm, false, '不再有重装动作')
+  assert.equal(typeof adapters.pnpm.reinstall, 'function', '提供带安全校验的重装动作')
   for (const method of ['workspaceFile', 'profileDirs', 'readBundles', 'readDependency', 'hasPackage', 'restoreBundles', 'enablePlugin', 'disablePlugin', 'hostActions']) {
     assert.equal(typeof adapters.profile[method], 'function', 'profile.' + method)
   }
