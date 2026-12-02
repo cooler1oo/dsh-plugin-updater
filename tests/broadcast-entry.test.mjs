@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { parseReleases, pickReleases, repoFromPackage, describeChangelog } from '../lib/test/changelog.js'
 import {
   buildEntryPrompt, generateEntry, upsertEntry, emptyBroadcast, broadcastFileName, isLegacySection, sectionOf,
+  stripImpact,
 } from '../lib/test/broadcast.js'
 import { listAppended, markAppended, removeBroadcast, broadcastDir, writeBroadcast } from '../lib/test/broadcast-file.js'
 
@@ -71,14 +72,19 @@ test('单条播报提示词：首行固定版本变化，标明说明来自发�
   const prompt = buildEntryPrompt({ update, notes: ['v1.5.1：修好了侧栏颜色'], source: 'releases' })
   assert.match(prompt, /## dsh-plugin-wallpaper-engine：1\.4\.3 → 1\.5\.1/)
   assert.match(prompt, /对应版本的发布说明/)
-  assert.match(prompt, /\*\*对你的影响\*\*/)
+  assert.doesNotMatch(prompt, /对你的影响\*\*：/, '不再要求写"对你的影响"段')
   const fallback = buildEntryPrompt({ update, notes: [], source: 'releases' })
   assert.match(fallback, /没有拿到该版本的说明/)
 })
 
-test('generateEntry：去掉首尾空白；空输出报错', async () => {
+test('generateEntry：去掉首尾空白；空输出报错；"对你的影响"段被剔除', async () => {
   assert.equal(await generateEntry({ complete: async () => '\n 内容 \n' }, { update, notes: [], source: 'none' }), '内容')
   await assert.rejects(generateEntry({ complete: async () => '   ' }, { update, notes: [], source: 'none' }), /模型返回空内容/)
+  const body = await generateEntry({
+    complete: async () => '## a：1 → 2\n\n改了什么。\n\n**对你的影响**：不用再手动重启。',
+  }, { update, notes: [], source: 'none' })
+  assert.equal(body, '## a：1 → 2\n\n改了什么。')
+  assert.equal(stripImpact('## a：1 → 2\n\n对你的影响：没有变化。'), '## a：1 → 2')
 })
 
 test('upsertEntry：没有旧文时补标题；有旧文时只接新段落并换掉元信息', () => {
@@ -140,6 +146,7 @@ test('sectionOf 与 isLegacySection：能认出旧写法，也能找到某个插
     '元信息',
   ].join('\n')
   assert.match(sectionOf(text, 'a') ?? '', /未获取到具体改动说明/)
+  assert.equal(isLegacySection('## a：1 → 2\n\n**对你的影响**：没有变化。'), true, '旧的"对你的影响"段也算旧写法')
   assert.equal(isLegacySection(sectionOf(text, 'a') ?? ''), true)
   assert.equal(isLegacySection(sectionOf(text, 'b') ?? ''), false)
   assert.equal(sectionOf(text, 'c'), null)

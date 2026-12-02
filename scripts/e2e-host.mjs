@@ -38,7 +38,11 @@ const harnessBundle = await build({
 
 // ---- 假世界 ----
 const installed = { pkg: '1.0.0' }
-const state = new UpdaterState({ ...DEFAULT_CONFIG, autoUpdate: false, preferDirect: true, allowRestart: true })
+const state = new UpdaterState({
+  ...DEFAULT_CONFIG, autoUpdate: false, preferDirect: true, allowRestart: true,
+  // 真机默认是 low，但所选模型只认 high：页面要能自动纠正，端到端就从这个错配开局。
+  broadcastProvider: 'workbuddy', broadcastModel: 'hy4flash-free', broadcastReasoningEffort: 'low',
+})
 const snapshot = () => ({
   checkedAt: new Date().toISOString(),
   total: 1,
@@ -187,8 +191,12 @@ function mountAll() {
     broadcastUnread: async () => ({ date: broadcastFiles.listBroadcastDates()[0] ?? null, unread: false }),
     markBroadcastRead: async () => ({ ok: true }),
     logs: async () => events,
-    models: async () => [],
-    setConfig: (patch) => { state.setConfig(state.config) },
+    // 假模型目录：workbuddy 的 hy4flash-free 只支持 high（真机就是这个组合）。
+    models: async () => [{
+      id: 'workbuddy', name: 'WorkBuddy',
+      models: [{ id: 'hy4flash-free', name: 'Hy4 flash', efforts: ['high'], defaultEffort: 'high' }],
+    }],
+    setConfig: (patch) => { state.setConfig({ ...state.config, ...patch }) },
   }
   mounted = mountRoutes({ webServer }, state, deps)
 }
@@ -241,6 +249,7 @@ const server = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
         events, boot, bootStartedAt, installed,
+        config: state.config,
         sessions,
         store: await restartStore.load(),
         history: await historyStore.load(),

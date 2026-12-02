@@ -157,6 +157,17 @@ export function UpdaterPanel(): JSX.Element {
     void fetchModels().then(r => { setModels(r.providers ?? []) }).catch(() => { setModels([]) })
   }, [tab, models])
 
+  // 模型只认部分思考强度：当前值不被支持就换成它的默认值，免得设置里留着无效组合。
+  useEffect(() => {
+    if (config === null || models === null) return
+    const provider = models.find(p => p.id === config.broadcastProvider) ?? null
+    const model = provider?.models.find(m => m.id === config.broadcastModel) ?? null
+    const efforts = model?.efforts ?? []
+    if (efforts.length === 0 || efforts.includes(config.broadcastReasoningEffort)) return
+    const next = model?.defaultEffort ?? efforts[0]
+    if (next !== undefined) void onChange({ broadcastReasoningEffort: next as UpdaterConfig['broadcastReasoningEffort'] })
+  }, [config?.broadcastProvider, config?.broadcastModel, config?.broadcastReasoningEffort, models])
+
   // 成功提示展示几秒后自动收起。
   useEffect(() => {
     if (notice === null) return

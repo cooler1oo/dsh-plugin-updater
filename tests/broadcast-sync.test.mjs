@@ -64,7 +64,7 @@ test('更新成功后立即追加一条，带上标题、版本变化与元信�
   const body = readFileSync(file(), 'utf8')
   assert.match(body, /^# 2026年12月2日 · 插件更新播报/)
   assert.match(body, /\*\*wallpaper\*\*：1\.4\.3 → 1\.5\.1/)
-  assert.match(body, /\*\*对你的影响\*\*/)
+  assert.doesNotMatch(body, /对你的影响/, '模型爱写的"对你的影响"段会被剔除')
   assert.match(body, /最后更新：2026年12月2日 12:00/)
   assert.match(body, /撰写模型：测试模型/)
   assert.deepEqual(listAppended(TODAY).map(item => item.to), ['1.5.1'])
@@ -144,6 +144,7 @@ test('旧版"没拿到说明"的段落，拿到真实说明后整段重写，不
   assert.equal((body.match(/dsh-plugin-wallpaper-engine：/g) ?? []).length, 1)
   assert.equal(body.includes('未获取到具体改动说明'), false)
   assert.match(body, /修好了深色主题启动时的侧栏文字/)
+  assert.doesNotMatch(body, /对你的影响/, '重写后不再带"对你的影响"段')
   assert.match(logs.join('\n'), /播报已重写：dsh-plugin-wallpaper-engine/)
 })
 

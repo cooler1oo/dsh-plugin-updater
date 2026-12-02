@@ -80,7 +80,7 @@ test('模型目录带上各模型声明的思考强度', async () => {
   const service = {
     listProviders() { return [{ id: 'workbuddy', name: 'WorkBuddy' }] },
     listModels() { return [{ id: 'hy4flash-free', name: 'Hy4 flash' }] },
-    resolveModel(_provider, id) {
+    resolveModelInfo(_provider, id) {
       return { provider: 'workbuddy', id, name: 'Hy4 flash', reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' } }
     },
     stream() { throw new Error('这个用例不调模型') },

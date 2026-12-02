@@ -260,8 +260,8 @@ export async function listModelProviders(service: LlmService | null): Promise<Pr
         const mid = typeof m.id === 'string' ? m.id : ''
         if (mid === '') continue
         // 思考强度按模型逐个声明（例如 workbuddy 的 hy4flash-free 只认 high），
-        // 只有 resolveModel 才带这份信息，拿不到就不显示、不干预。
-        const resolved = await invoke('resolveModel', id, mid)
+        // 只有 resolveModelInfo 才带这份信息；服务方法名不是适配器上的 resolveModel。
+        const resolved = await invoke('resolveModelInfo', id, mid)
         const reasoning = (resolved as UnknownRecord | null | undefined)?.reasoning as UnknownRecord | undefined
         const rawEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : []
         const efforts = rawEfforts

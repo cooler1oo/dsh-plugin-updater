@@ -7,7 +7,7 @@
  * - 只写今天已完成的更新，不写待办、失败、下一步——那些属于插件 UI 的提醒区；
  * - 每条要列出具体改了什么，不要只说"修复了若干问题"这类空话；
  * - 术语出现时解释机制，不要打比方哄人；
- * - 要有一句"对你的影响"，讲现象不讲比喻。
+ * - 不再单列"对你的影响"：它只是把上一段换个说法，用户明确要求删掉。
  */
 import type { UpdateOutcome } from './updater.ts'
 
@@ -74,9 +74,9 @@ export function buildPrompt(input: BroadcastInput): string {
     '3. 提交说明是开发者写的英文提交信息，请翻译成中文并说明它在功能上意味着什么；',
     '   不要把提交原文直接贴出来，也不要逐条翻译报流水账，挑对用户有感知的几条讲。',
     '   如果某条提交明显是"版本号提升"这类没有信息量的内容，直接略过。',
-    '4. 每个插件后面加一句"对你的影响"，讲用户会观察到的现象。',
-    '5. 出现技术术语时解释机制，不要用比喻或哄小孩的语气。',
-    '6. 当天没有更新时，明确写"当日无插件更新"。',
+    '4. 出现技术术语时解释机制，不要用比喻或哄小孩的语气。',
+    '5. 当天没有更新时，明确写"当日无插件更新"。',
+    '6. 不要写"对你的影响"这类总结段，把变化讲清楚就够了。',
     '',
     `日期：${input.date}`,
     `已扫描插件数：${input.total}`,
@@ -94,7 +94,7 @@ export function buildPrompt(input: BroadcastInput): string {
  * @returns Markdown 正文。
  */
 export async function generateBroadcast(llm: LlmClient, input: BroadcastInput): Promise<string> {
-  const body = await llm.complete(buildPrompt(input))
+  const body = stripImpact(await llm.complete(buildPrompt(input)))
   if (body.trim() === '') throw new Error('模型返回空内容')
   const meta = [
     '',
@@ -166,8 +166,8 @@ export function buildEntryPrompt(input: EntryInput): string {
     '   完全没有说明时写"本次为版本更新，未获取到具体改动说明"。',
     '3. 说明是开发者写的提交信息或发布说明，请翻译成中文并讲清功能上意味着什么，',
     '   挑对用户有感知的几条讲，不要逐条翻译报流水账；明显只是"版本号提升"的略过。',
-    '4. 最后一段以"**对你的影响**："开头，讲用户会观察到的现象，不要打比方。',
-    '5. 出现技术术语时解释机制。',
+    '4. 出现技术术语时解释机制。',
+    '5. 不要写"对你的影响"这类总结段，把变化讲清楚就够了。',
     '6. 不要输出一级标题、分隔线、数据来源，也不要写其它插件或待办。',
     '',
     `插件：${u.name}`,
@@ -183,9 +183,22 @@ export function buildEntryPrompt(input: EntryInput): string {
  * @returns Markdown 片段。
  */
 export async function generateEntry(llm: LlmClient, input: EntryInput): Promise<string> {
-  const body = await llm.complete(buildEntryPrompt(input))
+  const body = stripImpact(await llm.complete(buildEntryPrompt(input)))
   if (body.trim() === '') throw new Error('模型返回空内容')
   return body.trim()
+}
+
+/**
+ * 去掉模型爱加的"对你的影响"段落：它往往只是把上一句换个说法，用户要求剔除。
+ * @param text - 模型输出。
+ * @returns 去掉该段落后再收尾的文本。
+ */
+export function stripImpact(text: string): string {
+  return text
+    .split(/\n\s*\n/)
+    .filter(paragraph => !/^(\*\*)?\s*对你的影响\s*(\*\*)?\s*[：:]/.test(paragraph.trim()))
+    .join('\n\n')
+    .trim()
 }
 
 /**
@@ -213,6 +226,7 @@ const LEGACY_MARKERS = [
   '本次只记录版本变化',
   '本次未提供可确认对应该版本',
   '没有可归入本次版本的具体改动说明',
+  '对你的影响',
 ]
 
 /** 这段文字是不是旧版"没拿到说明"的写法。 */
