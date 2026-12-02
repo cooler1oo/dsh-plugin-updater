@@ -85,7 +85,6 @@ test('市场更新成功：写历史、移出快照、不碰 pnpm', async () => 
   assert.equal(historyEntries.length, 1)
   assert.equal(historyEntries[0].trigger, 'manual')
   assert.equal(historyEntries[0].result, 'succeeded')
-  assert.equal(state.history.length, 1)
   assert.deepEqual(state.snapshot.items, [])
 })
 
@@ -118,7 +117,7 @@ test('市场失败时 pnpm 直装兜底，历史记为成功', async () => {
   })
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, true)
-  assert.match(result.message, /本批全部更新完成后统一重启/)
+  assert.equal(result.message, '已安装，请点击顶部「立即重启 DSH」生效')
   assert.deepEqual(calls.pnpm, [['dsh-pet', '1.1.0']])
   assert.equal(historyEntries[0].result, 'succeeded')
   assert.match(historyEntries[0].note, /pnpm/)
@@ -437,3 +436,52 @@ test('一批更新里已有别的重启待办：本插件照样装完，提示�
 })
 
 
+
+test('preferDirect 失败且命中文件占用：停用插件、直接记为 restart-required 并登记重启待办，不回退调用市场', async () => {
+  const registered = []
+  const disabled = []
+  const { state, runUpdate, calls, historyEntries } = setup({
+    pnpm: {
+      install: async () => ({ ok: false, detail: 'EBUSY: resource busy or locked, rename' }),
+    },
+    profile: {
+      disablePlugin: async (name) => { disabled.push(name); return { ok: true } },
+    },
+    restartRegister: async (name, target, mode) => {
+      registered.push([name, target, mode])
+      return null
+    },
+  })
+  state.setConfig({ ...DEFAULT_CONFIG, preferDirect: true })
+  const result = await runUpdate('dsh-pet', 'manual')
+  assert.equal(calls.updates, 0, '命中占用短路后不得回退调用市场')
+  assert.deepEqual(disabled, ['dsh-pet'], '命中占用短路时必须停用插件避免重启后仍被锁')
+  assert.equal(result.ok, false)
+  assert.equal(result.halted, true)
+  assert.equal(result.status, 'restart-required')
+  assert.equal(historyEntries[0].status, 'restart-required')
+  assert.equal(historyEntries[0].failureCode, 'DIRECT_FAILED')
+  assert.deepEqual(registered, [['dsh-pet', '1.1.0', 'manual']])
+})
+
+test('登记重启待办时显式透传 mode 并区分手动/自动提示文案', async () => {
+  const registered = []
+  const { state, runUpdate } = setup({
+    restartRegister: async (name, target, mode) => {
+      registered.push([name, target, mode])
+      return null
+    },
+  })
+  state.setConfig({ ...DEFAULT_CONFIG, preferDirect: true })
+
+  const manualRes = await runUpdate('dsh-pet', 'manual')
+  assert.equal(manualRes.message, '已安装，请点击顶部「立即重启 DSH」生效')
+  state.setSnapshot({ checkedAt: new Date().toISOString(), items: [{ ...ITEM }], total: 1 })
+  const autoRes = await runUpdate('dsh-pet', 'auto')
+  assert.equal(autoRes.message, '已安装，等本批全部更新完成后统一重启 DSH 加载新版本')
+
+  assert.deepEqual(registered, [
+    ['dsh-pet', '1.1.0', 'manual'],
+    ['dsh-pet', '1.1.0', 'auto'],
+  ])
+})
