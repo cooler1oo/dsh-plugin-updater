@@ -308,12 +308,10 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     const pendingRestart = entry.status === 'restart-required'
     let restartMessage = '插件被占用，已排入重启后更新队列'
     if (pendingRestart) {
-      // 队列一次只挂一个跨重启待办：已有别的插件在排队时 schedule 会返回它。
-      const scheduled = await deferred.register({ name, target: item.target ?? '', source: 'restart' })
-      if (scheduled !== null && scheduled.packageName !== name) {
-        restartMessage = `已有待办 ${scheduled.packageName}@${scheduled.target}，本次未排队`
-        entry.note = restartMessage
-      }
+      // 一批更新里可能好几个插件都要重启才生效；待办只用来标记「这批装完要重启一次」，
+      // 不覆盖记录里的提示，也不因为已有待办就丢掉本次更新。
+      await deferred.register({ name, target: item.target ?? '', source: 'restart' })
+      restartMessage = '已安装，等本批全部更新完成后统一重启 DSH 加载新版本'
     }
 
     const entries = await history.append(entry)
@@ -327,17 +325,17 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     if (final.result === 'succeeded') {
       // 快照里的这一项已经过时：不删掉，界面会一直显示「可更新」。
       state.setSnapshot({ ...state.snapshot, items: state.snapshot.items.filter(item => item.name !== name) })
-      // 已排进重启：本轮到此为止，剩下的插件等重启后下一轮再装。
+      // 更新成功但需要重启：先继续装同一批里的其它插件，整批装完再统一重启。
       if (pendingRestart) {
-        return { ...entry, ok: true, halted: true, message: entry.note ?? `${name} 已装到 ${entry.to}，已安排重启 DSH 加载新版本` }
+        return { ...entry, ok: true, message: restartMessage }
       }
       return entry.note === undefined
         ? { ...entry, ok: true }
         : { ...entry, ok: true, message: entry.note }
     }
     if (pendingRestart) {
-      // halted：市场同一时刻只允许一个更新，后面的插件这轮不该再点。
-      return { ...entry, ok: false, halted: true, message: restartMessage }
+      // 这次没装成、只能重启后由重启链路续做：市场同一时刻只允许一个更新，本轮先停。
+      return { ...entry, ok: false, halted: true, message: '需要重启 DSH 后才能替换被占用的插件文件' }
     }
     // 市场忙属于"稍后再来"，不是这次插件的问题，别把整轮都记成失败。
     return {

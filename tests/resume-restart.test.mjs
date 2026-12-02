@@ -132,6 +132,21 @@ test('历史里留有本进程刚直装的孤儿「重启后生效」记录：�
   assert.equal(seen.includes('stop'), false)
 })
 
+test('restartPending：没有待办时返回 null', async () => {
+  const { coordinator } = await makeEnv()
+  assert.equal(await coordinator.restartPending(), null)
+})
+
+test('restartPending：待办因等会话卡在 pending 时仍返回它（自动更新必须让路）', async () => {
+  const { coordinator, restartStore } = await makeEnv({ sessions: true })
+  await schedule(restartStore, 'pkg-a', '2.0.0')
+  await coordinator.advanceRestart(false)
+  const pending = await coordinator.restartPending()
+  assert.equal(pending.packageName, 'pkg-a')
+  assert.equal(pending.target, '2.0.0')
+  assert.equal(pending.phase, 'pending')
+})
+
 test('settleDrain：市场已完成排队操作时补写成功历史并清空待办', async () => {
   const { coordinator, pendingStore, history } = await makeEnv({
     installed: { 'pkg-b': '3.0.0' },

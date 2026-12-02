@@ -66,17 +66,65 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   /** 重排巡查定时器的回调，由 scheduler effect 挂载，改小检查间隔时立即生效。 */
   let rescheduleTick: (() => void) | null = null
 
-  /** 依次串行更新全部可更新插件。 */
+  /** 一批更新是否正在进行；进行中时任何检查都不催重启。 */
+  let batchRunning = false
+  /** 避免每 30 秒重复刷同一条「等手动重启」日志。 */
+  let restartWaitNotice: string | null = null
+
+  /**
+   * 一批更新装完后统一判断要不要重启：必须同时满足
+   * 没有正在跑的更新、没有还需要更新的插件、确实有重启待办，才推一次重启链路。
+   */
+  const maybeRestartAfterBatch = async (): Promise<void> => {
+    if (batchRunning) return
+    const pending = await coordinator.restartPending()
+    if (pending === null) {
+      restartWaitNotice = null
+      return
+    }
+    const pendingKey = `${pending.packageName}@${pending.target}`
+    if (!state.config.allowRestart) {
+      if (restartWaitNotice !== pendingKey) {
+        restartWaitNotice = pendingKey
+        logInfo(`已装好 ${pendingKey}，配置禁止自动重启，等你手动完全退出并重开 DSH`)
+      }
+      return
+    }
+    // 还有真正待更新的插件（不在失败冷却期内）时先不重启，等下一批装完再说。
+    const blocking = state.snapshot.items.some((item) => {
+      if (item.target === null) return false
+      const last = historyRepo.lastAttemptAt(item.name, item.target)
+      return last === null || Date.now() - last >= AUTO_RETRY_COOLDOWN_MS
+    })
+    if (blocking) return
+    restartWaitNotice = null
+    // 只有「还没开始停宿主」时才说“开始重启”；已经在 relaunching 的下一轮只是续做。
+    if (pending.phase === 'pending') {
+      logInfo(`本批更新已装完且没有可更新项，开始重启 DSH 让 ${pendingKey} 生效`)
+    }
+    await coordinator.advanceRestart(false)
+  }
+
+  /** 依次串行更新全部可更新插件，全部装完再统一重启一次。 */
   const runUpdateAll = async (): Promise<{ ok: boolean; done: number; message?: string }> => {
     const items = [...state.snapshot.items]
     let done = 0
-    for (const item of items) {
-      const result = await runUpdate(item.name)
-      coordinator.onUpdateResult(result)
-      if (result.halted === true) return { ok: done > 0, done, message: result.message }
-      if (result.ok) done += 1
+    let halted: string | undefined
+    batchRunning = true
+    try {
+      for (const item of items) {
+        const result = await runUpdate(item.name)
+        if (result.ok) done += 1
+        if (result.halted === true) {
+          halted = result.message
+          break
+        }
+      }
+    } finally {
+      batchRunning = false
     }
-    return { ok: true, done }
+    await maybeRestartAfterBatch().catch((error: unknown) => { logError('restart-after-batch', error) })
+    return halted === undefined ? { ok: true, done } : { ok: done > 0, done, message: halted }
   }
 
   ctx.inject(['webServer'], (webCtx: unknown) => {
@@ -93,7 +141,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         },
         update: async (pkgName) => {
           const result = await runUpdate(pkgName)
-          coordinator.onUpdateResult(result)
+          void maybeRestartAfterBatch().catch((error: unknown) => { logError('restart-after-update', error) })
           return result
         },
         updateAll: runUpdateAll,
@@ -149,7 +197,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         await markEffectiveNow()
         if (!inActiveWindow(state.config.activeWindow)) return
         await coordinator.settleDrain()
-        await coordinator.advanceRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
         const snapshot = await adapters.market.detect()
         if (snapshot.error === undefined || snapshot.error === '') {
           state.setSnapshot(snapshot)
@@ -158,18 +205,25 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
           state.setSnapshot({ ...state.snapshot, checkedAt: snapshot.checkedAt, error: snapshot.error })
         }
         if (!state.config.autoUpdate) return
-        for (const item of snapshot.items) {
-          if (item.target === null) continue
-          const last = historyRepo.lastAttemptAt(item.name, item.target)
-          if (last !== null && Date.now() - last < AUTO_RETRY_COOLDOWN_MS) continue
-          try {
-            const result = await runUpdate(item.name, 'auto')
-            coordinator.onUpdateResult(result)
-            if (result.halted === true) break
-          } catch (error) {
-            logError(`自动更新 ${item.name}`, error)
+        // 这一轮就是把当前所有可更新插件当成一批：逐个装完，中途不重启，
+        // 全部结束后再由 maybeRestartAfterBatch 决定要不要统一重启一次。
+        batchRunning = true
+        try {
+          for (const item of snapshot.items) {
+            if (item.target === null) continue
+            const last = historyRepo.lastAttemptAt(item.name, item.target)
+            if (last !== null && Date.now() - last < AUTO_RETRY_COOLDOWN_MS) continue
+            try {
+              const result = await runUpdate(item.name, 'auto')
+              if (result.halted === true) break
+            } catch (error) {
+              logError(`自动更新 ${item.name}`, error)
+            }
           }
+        } finally {
+          batchRunning = false
         }
+        await maybeRestartAfterBatch().catch((error: unknown) => { logError('restart-after-batch', error) })
       } catch (error) {
         logError('tick', error)
       }
