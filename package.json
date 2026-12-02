@@ -38,6 +38,7 @@
     "test": "node build-test.mjs && node --test tests/*.test.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "e2e": "node scripts/e2e-host.mjs",
+    "e2e:broadcast": "node scripts/e2e-broadcast.mjs",
     "smoke": "node scripts/smoke.mjs && node scripts/smoke-strict.mjs"
   },
   "engines": {

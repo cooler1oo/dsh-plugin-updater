@@ -166,6 +166,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       generatedAt: state.config.broadcastTime,
       modelLabel: modelLabel(),
     })
+    if (result.ok) logInfo(`播报已写入：${result.filename ?? date}`)
+    else logInfo(`播报生成失败（${date}）：${result.reason ?? '原因未知'}，已记为待补写`)
     return { ok: result.ok, filename: result.filename }
   }
 
@@ -411,7 +413,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
               notes[update.name] = describeChangelog(await changelog.fetch(update.name, update.to))
             }
           }
-          await backfillPending(
+          const filled = await backfillPending(
             backfillClient,
             broadcastStore,
             (date) => ({
@@ -423,6 +425,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
               modelLabel: modelLabel(),
             }),
           )
+          const failedFill = filled.filter(item => !item.ok)
+          logInfo(`播报补写：成功 ${filled.length - failedFill.length} 天，仍失败 ${failedFill.length} 天${
+            failedFill.length > 0 ? `（${failedFill.map(item => item.reason ?? '原因未知').join('；')}）` : ''
+          }`)
         } catch (error) {
           logError('broadcast-backfill', error)
         }

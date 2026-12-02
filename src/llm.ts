@@ -31,11 +31,12 @@ interface LlmService {
   listModels?(provider: string): unknown
 }
 
-/** 从流块里尽力取出文本。 */
+/** 从流块里取出正文；推理过程的文本不算正文。 */
 function chunkText(chunk: unknown): string {
   if (typeof chunk === 'string') return chunk
-  const record = chunk as { text?: unknown; delta?: unknown; content?: unknown } | null
+  const record = chunk as { type?: unknown; text?: unknown; delta?: unknown; content?: unknown } | null
   if (record === null || typeof record !== 'object') return ''
+  if (record.type === 'reasoning-delta') return ''
   for (const key of ['text', 'delta', 'content'] as const) {
     const value = record[key]
     if (typeof value === 'string') return value
@@ -71,15 +72,24 @@ export function createLlmClient(
   return {
     async complete(prompt: string): Promise<string> {
       const parts: string[] = []
+      let finish = ''
       for await (const chunk of service.stream({
         ...(options.provider === undefined || options.provider === '' ? {} : { provider: options.provider }),
         ...(options.model === undefined || options.model === '' ? {} : { model: options.model }),
         ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-        messages: [{ role: 'user', content: prompt }],
+        // 宿主要求消息内容是一组内容块；直接给字符串会被适配器丢掉，模型只收到空输入。
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }],
       })) {
+        if ((chunk as { type?: unknown } | null)?.type === 'finish') {
+          const reason = (chunk as { reason?: unknown }).reason
+          finish = typeof reason === 'string' ? reason : ''
+        }
         parts.push(chunkText(chunk))
       }
-      return parts.join('')
+      const body = parts.join('')
+      // 空结果最常见的原因是调用参数不对，把 finish 原因带出去才查得动。
+      if (body.trim() === '') throw new Error(`模型返回空内容（finish: ${finish === '' ? '无' : finish}）`)
+      return body
     },
   }
 }
