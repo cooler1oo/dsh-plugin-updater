@@ -5,7 +5,7 @@
  * 逻辑单独放这里，便于用假模型、假网络做端到端测试。
  */
 import { formatDate, successesOn } from './broadcast-scheduler.ts'
-import { broadcastFileName, broadcastFooter, emptyBroadcast, generateEntry, upsertEntry } from './broadcast.ts'
+import { broadcastFileName, broadcastFooter, emptyBroadcast, generateEntry, isLegacySection, sectionOf, upsertEntry } from './broadcast.ts'
 import type { LlmClient } from './broadcast.ts'
 import type { ChangelogClient } from './changelog.ts'
 import { describeChangelog } from './changelog.ts'
@@ -74,30 +74,40 @@ export function createBroadcastSync(deps: BroadcastSyncDeps): BroadcastSync {
       // needsRestart 仍为 true 表示还没真正生效：等重启完成、提示改成"已生效"再写。
       const updates = successesOn(deps.history(), date).filter(update => update.needsRestart !== true)
       if (updates.length === 0) return
+      // 有更新时文件名不带「当日无更新内容」标注。
+      const filename = broadcastFileName(date, true)
       const done = listAppended(date)
-      const missing = updates.filter(update => !done.some(item => item.name === update.name && item.to === update.to))
+      const existing = readBroadcast(date, filename) ?? ''
+      // 已追加过的若还是旧版"没拿到说明"的写法，也要重写：旧内容不能一直占着位。
+      const missing = updates.filter(update => {
+        if (!done.some(item => item.name === update.name && item.to === update.to)) return true
+        const section = sectionOf(existing, update.name)
+        return section !== null && isLegacySection(section)
+      })
       if (missing.length === 0) return
       const llm = deps.llm()
       if (llm === null) return
       running = true
       try {
-        // 有更新时文件名不带「当日无更新内容」标注。
-        const filename = broadcastFileName(date, true)
         for (const update of missing) {
           const last = attempts.get(update.name) ?? 0
           if (now().getTime() - last < RETRY_MS) continue
           attempts.set(update.name, now().getTime())
           try {
+            const current = readBroadcast(date, filename) ?? ''
+            const old = sectionOf(current, update.name)
+            const rewriting = old !== null && isLegacySection(old)
             const found = await deps.changelog.fetch(update.name, update.to, update.from)
-            const section = await generateEntry(llm, {
-              update, notes: describeChangelog(found), source: found.kind,
-            })
+            const notes = describeChangelog(found)
+            // 没拿到新说明就别重写：否则只是把旧说法换个措辞，白白调用模型。
+            if (rewriting && notes.length === 0) continue
+            const section = await generateEntry(llm, { update, notes, source: found.kind })
             // 到点写过的「当日无更新」占位要让位给真正的播报。
             removeBroadcast(date, broadcastFileName(date, false))
             const footer = broadcastFooter(stamp(), deps.modelLabel())
             writeBroadcast(date, filename, upsertEntry(readBroadcast(date, filename), date, section, footer))
             markAppended(date, update.name, update.to)
-            deps.log('播报已追加：' + update.name + ' ' + update.from + ' → ' + update.to)
+            deps.log((rewriting ? '播报已重写：' : '播报已追加：') + update.name + ' ' + update.from + ' → ' + update.to)
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error)
             deps.log('播报追加失败（' + update.name + '）：' + reason + '，稍后重试')

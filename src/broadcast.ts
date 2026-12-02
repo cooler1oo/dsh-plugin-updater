@@ -161,7 +161,7 @@ export function buildEntryPrompt(input: EntryInput): string {
     '现在只写一个插件的一条更新，它会接在今天的播报里，所以不要重复写"今日更新"这类总述。',
     '',
     '写作要求：',
-    `1. 第一行固定为：**${u.name}**：${u.from} → ${u.to}`,
+    `1. 第一行固定为：## ${u.name}：${u.from} → ${u.to}`,
     '2. 接着一段说明改了什么。改动只能来自下面给你的说明，不许推测或编造；',
     '   完全没有说明时写"本次为版本更新，未获取到具体改动说明"。',
     '3. 说明是开发者写的提交信息或发布说明，请翻译成中文并讲清功能上意味着什么，',
@@ -198,6 +198,57 @@ export async function generateEntry(llm: LlmClient, input: EntryInput): Promise<
  */
 export function upsertEntry(existing: string | null, date: string, section: string, footer: string): string {
   const body = (existing ?? '').split('\n---\n').at(0)?.trim() ?? ''
-  const head = body === '' ? broadcastTitle(date) : body
-  return `${head}\n\n${section.trim()}\n\n${footer.trim()}\n`
+  const parsed = sectionBlocks(body)
+  const title = parsed.head.find(line => line.trim().startsWith('# '))?.trim() ?? broadcastTitle(date)
+  const fresh = sectionNameOf(section.split('\n')[0] ?? '') ?? ''
+  // 同一个插件只保留最新一段：旧格式的 `## 名：版本` 与更早的 `**名**：版本` 都按名字替换。
+  const kept = parsed.blocks.filter(block => block.name !== fresh).map(block => block.text)
+  return [title, ...kept, section.trim()].join('\n\n') + '\n\n' + footer.trim() + '\n'
+}
+
+/** 旧版播报里"没有说明"的固定说法；出现这些句子说明那段是旧内容，拿到真实说明后要重写。 */
+const LEGACY_MARKERS = [
+  '未获取到具体改动说明',
+  '无法确认对应本次升级',
+  '本次只记录版本变化',
+  '本次未提供可确认对应该版本',
+  '没有可归入本次版本的具体改动说明',
+]
+
+/** 这段文字是不是旧版"没拿到说明"的写法。 */
+export function isLegacySection(text: string): boolean {
+  return LEGACY_MARKERS.some(marker => text.includes(marker))
+}
+
+/** 一行如果是段落标题，返回其中的插件名（`## 名：版本` 或 `**名**：版本`）。 */
+function sectionNameOf(line: string): string | null {
+  const bold = /^\*\*(.+?)\*\*[：:]/.exec(line.trim())
+  if (bold !== null) return bold[1]?.trim() ?? null
+  const heading = /^##\s+(.+?)[：:]/.exec(line.trim())
+  if (heading !== null) return heading[1]?.trim() ?? null
+  return null
+}
+
+/** 把正文按插件段落切开；标题之前的行放进 head。 */
+function sectionBlocks(body: string): { head: string[], blocks: Array<{ name: string, text: string }> } {
+  const head: string[] = []
+  const blocks: Array<{ name: string, text: string }> = []
+  for (const line of body.split('\n')) {
+    const name = sectionNameOf(line)
+    if (name !== null) {
+      blocks.push({ name, text: line })
+      continue
+    }
+    const last = blocks.at(-1)
+    if (last === undefined) head.push(line)
+    else last.text += '\n' + line
+  }
+  for (const block of blocks) block.text = block.text.trim()
+  return { head, blocks }
+}
+
+/** 取某个插件当前在播报里的那一段；没有返回 null。 */
+export function sectionOf(text: string, name: string): string | null {
+  const body = text.split('\n---\n').at(0) ?? ''
+  return sectionBlocks(body).blocks.find(block => block.name === name)?.text ?? null
 }

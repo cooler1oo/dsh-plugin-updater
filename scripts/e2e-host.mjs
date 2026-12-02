@@ -25,7 +25,7 @@ const { appendEntry, markEffective } = await import('../lib/test/history.js')
 const { createRestartResume } = await import('../lib/test/resume-restart.js')
 const { mountRoutes } = await import('../lib/test/routes.js')
 const { schedule } = await import('../lib/test/restart-machine.js')
-const { generateWithRetry, formatDate } = await import('../lib/test/broadcast-scheduler.js')
+const { formatDate } = await import('../lib/test/broadcast-scheduler.js')
 const broadcastFiles = await import('../lib/test/broadcast-file.js')
 const { createBroadcastSync } = await import('../lib/test/broadcast-sync.js')
 
@@ -127,7 +127,7 @@ const broadcastSync = createBroadcastSync({
   history: () => state.history,
   today: () => formatDate(new Date()),
   config: () => state.config,
-  llm: () => ({ complete: async () => '**pkg**：1.0.0 → 2.0.0\n\n更新链路已修好，重启后自动生效。\n\n**对你的影响**：不用再手动重启。' }),
+  llm: () => ({ complete: async () => '## pkg：1.0.0 → 2.0.0\n\n更新链路已修好，重启后自动生效。\n\n**对你的影响**：不用再手动重启。' }),
   modelLabel: () => 'e2e / fake',
   changelog: fakeChangelog,
   log: (message) => events.push('log:' + message),
@@ -193,18 +193,21 @@ function mountAll() {
   mounted = mountRoutes({ webServer }, state, deps)
 }
 
-// 用真实的播报链路生成一份今天的播报，供浏览器验证「播报」页能读到并渲染。
-const seededBroadcast = await generateWithRetry(
-  { complete: async () => '# 今日插件更新播报\n\n- **pkg** 1.0.0 → 2.0.0：更新链路已修好。\n\n对你的影响：更新后不用再手动重启。' },
-  {
-    write: broadcastFiles.writeBroadcast,
-    markPending: broadcastFiles.markPending,
-    listPending: broadcastFiles.listPendingDates,
-    clearPending: broadcastFiles.clearPending,
-  },
-  { date: formatDate(new Date()), updates: [], notes: {}, total: 1, generatedAt: '23:10', modelLabel: 'e2e / fake' },
-)
-if (!seededBroadcast.ok) throw new Error('播种播报失败：' + String(seededBroadcast.reason))
+// 播种一份旧格式播报：这个插件已经写过一条，但只有「没拿到说明」的旧说法。
+// 端到端要验证：拿到真实发布说明后整段被重写，且文件里不留下重复段落。
+const seededDate = formatDate(new Date())
+broadcastFiles.writeBroadcast(seededDate, seededDate + '-插件更新播报.md', [
+  '# ' + seededDate + ' · 插件更新播报',
+  '',
+  '## pkg：1.0.0 → 2.0.0',
+  '',
+  '本次为版本更新，未获取到具体改动说明。',
+  '',
+  '---',
+  '',
+  '旧元信息',
+].join('\n'))
+broadcastFiles.markAppended(seededDate, 'pkg', '2.0.0')
 
 const page = () => `<!doctype html><meta charset="utf-8"><title>更新台 E2E</title>
 <div id="root" style="padding:24px;font-family:system-ui"></div>

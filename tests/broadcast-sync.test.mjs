@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBroadcastSync } from '../lib/test/broadcast-sync.js'
 import { broadcastFileName } from '../lib/test/broadcast.js'
+import { markAppended } from '../lib/test/broadcast-file.js'
 import { broadcastDir, listAppended, writeBroadcast } from '../lib/test/broadcast-file.js'
 
 const TODAY = '2026年12月2日'
@@ -119,6 +120,43 @@ test('模型失败时记日志、不写文件，10 分钟内不重复撞同一�
   assert.equal(existsSync(file()), false)
   await sync.sync()
   assert.equal(calls, 1, '10 分钟内不应再试一次')
+})
+
+test('旧版"没拿到说明"的段落，拿到真实说明后整段重写，不留重复', async () => {
+  const legacy = [
+    '# 2026年12月2日 · 插件更新播报',
+    '',
+    '## dsh-plugin-wallpaper-engine：1.4.3 → 1.5.1',
+    '',
+    '本次为版本更新，未获取到具体改动说明。',
+    '',
+    '**对你的影响：** 没有可确认的变化。',
+    '',
+    '---',
+    '',
+    '旧元信息',
+  ].join('\n')
+  writeBroadcast(TODAY, broadcastFileName(TODAY, true), legacy)
+  markAppended(TODAY, update.name, update.to)
+  const llm = { complete: async () => '## dsh-plugin-wallpaper-engine：1.4.3 → 1.5.1\n\n修好了深色主题启动时的侧栏文字。\n\n**对你的影响**：启动时不再闪黑字。' }
+  await make({ llm: () => llm }).sync()
+  const body = readFileSync(file(), 'utf8')
+  assert.equal((body.match(/dsh-plugin-wallpaper-engine：/g) ?? []).length, 1)
+  assert.equal(body.includes('未获取到具体改动说明'), false)
+  assert.match(body, /修好了深色主题启动时的侧栏文字/)
+  assert.match(logs.join('\n'), /播报已重写：dsh-plugin-wallpaper-engine/)
+})
+
+test('旧段落但拿不到新说明时不重写，也不调用模型', async () => {
+  const legacy = '# 2026年12月2日 · 插件更新播报\n\n## dsh-plugin-wallpaper-engine：1.4.3 → 1.5.1\n\n本次为版本更新，未获取到具体改动说明。\n'
+  writeBroadcast(TODAY, broadcastFileName(TODAY, true), legacy)
+  markAppended(TODAY, update.name, update.to)
+  let calls = 0
+  const llm = { complete: async () => { calls += 1; return '不该被调用' } }
+  const empty = { fetch: async () => ({ kind: 'none', commits: [], releases: [] }) }
+  await make({ llm: () => llm, changelog: empty }).sync()
+  assert.equal(readFileSync(file(), 'utf8'), legacy)
+  assert.equal(calls, 0)
 })
 
 test('到点前不写占位；到点且当天没有播报时写「当日无更新」，不调用模型', () => {

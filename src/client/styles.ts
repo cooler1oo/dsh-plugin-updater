@@ -53,7 +53,8 @@ const CSS = `
 .upd-sw.on::after { left:19px; background:#fff; }
 .upd-news { background:linear-gradient(180deg,#0c1a2d,#091425); border:1px solid #1b3050;
   border-radius:11px; padding:20px 24px; line-height:1.7; }
-.upd-news h1,.upd-news h2 { font-size:15px; margin:0 0 4px; }
+.upd-news h1 { font-size:17px; margin:0 0 6px; }
+.upd-news h2 { font-size:15.5px; margin:20px 0 8px; padding-bottom:5px; border-bottom:1px solid #1b3050; }
 .upd-news h3 { font-size:13px; color:#ff7a9c; margin:16px 0 6px; }
 .upd-news h4 { font-size:12.5px; margin:14px 0 4px; font-family:ui-monospace,Consolas,monospace; }
 .upd-news p,.upd-news li { color:#94a7c4; font-size:12.5px; margin:6px 0; }

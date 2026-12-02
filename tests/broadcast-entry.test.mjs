@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseReleases, pickReleases, repoFromPackage, describeChangelog } from '../lib/test/changelog.js'
-import { buildEntryPrompt, generateEntry, upsertEntry, emptyBroadcast, broadcastFileName } from '../lib/test/broadcast.js'
+import {
+  buildEntryPrompt, generateEntry, upsertEntry, emptyBroadcast, broadcastFileName, isLegacySection, sectionOf,
+} from '../lib/test/broadcast.js'
 import { listAppended, markAppended, removeBroadcast, broadcastDir, writeBroadcast } from '../lib/test/broadcast-file.js'
 
 const ATOM = `<?xml version="1.0" encoding="UTF-8"?>
@@ -67,7 +69,7 @@ const update = {
 
 test('单条播报提示词：首行固定版本变化，标明说明来自发布说明', () => {
   const prompt = buildEntryPrompt({ update, notes: ['v1.5.1：修好了侧栏颜色'], source: 'releases' })
-  assert.match(prompt, /\*\*dsh-plugin-wallpaper-engine\*\*：1\.4\.3 → 1\.5\.1/)
+  assert.match(prompt, /## dsh-plugin-wallpaper-engine：1\.4\.3 → 1\.5\.1/)
   assert.match(prompt, /对应版本的发布说明/)
   assert.match(prompt, /\*\*对你的影响\*\*/)
   const fallback = buildEntryPrompt({ update, notes: [], source: 'releases' })
@@ -92,6 +94,56 @@ test('upsertEntry：没有旧文时补标题；有旧文时只接新段落并换
   assert.match(next, /\*\*b\*\*：3 → 4/)
   assert.equal(next.includes('旧元信息'), false)
   assert.match(next, /新元信息\n$/)
+})
+
+test('upsertEntry：同一个插件的新段落替换旧段落，不再留下重复的旧版本说明', () => {
+  const old = [
+    '# 2026年12月2日 · 插件更新播报',
+    '',
+    '## dsh-plugin-wallpaper-engine：1.4.3 → 1.5.1',
+    '',
+    '本次为版本更新，未获取到具体改动说明。',
+    '',
+    '## dsh-unlag：1.17.13 → 1.17.14',
+    '',
+    '**dsh-unlag**：1.17.13 → 1.17.14',
+    '',
+    '旧版没有说明。',
+    '',
+    '---',
+    '',
+    '旧元信息',
+  ].join('\n')
+  const next = upsertEntry(old, '2026年12月2日',
+    '## dsh-plugin-wallpaper-engine：1.4.3 → 1.5.1\n\n修好了侧栏颜色。', '---\n\n新元信息')
+  assert.equal((next.match(/dsh-plugin-wallpaper-engine：/g) ?? []).length, 1, '旧段落要被替换掉')
+  assert.match(next, /修好了侧栏颜色/)
+  assert.equal(next.includes('未获取到具体改动说明'), false)
+  assert.match(next, /## dsh-unlag：1\.17\.13 → 1\.17\.14/, '别的插件不受影响')
+  assert.match(next, /新元信息\n$/)
+})
+
+test('sectionOf 与 isLegacySection：能认出旧写法，也能找到某个插件的段落', () => {
+  const text = [
+    '# 标题',
+    '',
+    '## a：1 → 2',
+    '',
+    '本次为版本更新，未获取到具体改动说明。',
+    '',
+    '**b**：3 → 4',
+    '',
+    '修好了侧栏颜色。',
+    '',
+    '---',
+    '',
+    '元信息',
+  ].join('\n')
+  assert.match(sectionOf(text, 'a') ?? '', /未获取到具体改动说明/)
+  assert.equal(isLegacySection(sectionOf(text, 'a') ?? ''), true)
+  assert.equal(isLegacySection(sectionOf(text, 'b') ?? ''), false)
+  assert.equal(sectionOf(text, 'c'), null)
+  assert.equal(isLegacySection(sectionOf(text, 'b') ?? ''), false)
 })
 
 test('当日无更新占位不调模型、文件名带标注', () => {
