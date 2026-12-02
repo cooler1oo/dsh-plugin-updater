@@ -55,6 +55,8 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 插件是什么、每个功能怎么工作、配置项全表、接口与数据文件、已知限制，见 [docs/插件说明.md](docs/插件说明.md)。
 
+它应该做到哪些事、用起来是什么效果、怎么判定达标，见 [docs/功能与预期效果.md](docs/功能与预期效果.md)。
+
 ## 常见问题
 
 **为什么有的插件显示"发布未满期"？**
