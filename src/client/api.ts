@@ -70,6 +70,23 @@ export async function fetchBroadcast(date?: string): Promise<{ date: string; con
   return await request(`broadcast${query}`)
 }
 
+/** 列出所有可查看的历史播报日期（最新在前）。 */
+export async function fetchBroadcastDates(): Promise<{ dates: string[] }> {
+  return await request<{ dates: string[] }>('broadcasts')
+}
+
+/** 查询当天是否有未读播报。 */
+export async function fetchBroadcastUnread(): Promise<{ date: string | null; unread: boolean }> {
+  return await request<{ date: string | null; unread: boolean }>('broadcast-unread')
+}
+
+/** 将某天播报标记为已读。 */
+export async function markBroadcastRead(date: string): Promise<{ ok: boolean }> {
+  return await request<{ ok: boolean }>('broadcast-read', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ date }),
+  })
+}
+
 /** 读取宿主当前可用的模型提供商与模型。 */
 export async function fetchModels(): Promise<{ providers: ProviderCatalog[] }> {
   return await request<{ providers: ProviderCatalog[] }>('models')

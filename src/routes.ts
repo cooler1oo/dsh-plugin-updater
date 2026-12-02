@@ -4,7 +4,7 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Snapshot } from './types.ts'
+import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
@@ -12,6 +12,7 @@ import type { RollbackOption } from './rollback-plan.ts'
 import type { ChangelogResult } from './changelog.ts'
 import type { DeferredStore } from './deferred.ts'
 import { pendingView, restartView } from './state-file.ts'
+import { isValidBroadcastDate } from './broadcast-file.ts'
 
 /**
  * 路由前缀。
@@ -20,6 +21,9 @@ import { pendingView, restartView } from './state-file.ts'
  * 用别的前缀注册的处理器不会出现在路由表里（实测返回 404）。
  */
 const HTTP_BASE = '/plugins/dsh-plugin-updater'
+
+/** 对外脱敏后的 API 密钥占位符：前端回传该值时表示用户未修改原密钥。 */
+export const MASKED_API_KEY = '••••••••'
 
 /**
  * 构建标记。
@@ -62,12 +66,22 @@ export interface RouteDeps {
   broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
   /** 列出可读的播报日期。 */
   broadcastDates: () => Promise<string[]>
+  /** 检查今天是否有未读播报（可选）。 */
+  broadcastUnread?: () => Promise<{ date: string | null; unread: boolean }>
+  /** 将指定日期播报标为已读（可选）。 */
+  markBroadcastRead?: (date: string) => Promise<{ ok: boolean }>
   /** 读取最近的运行日志。 */
   logs: () => Promise<string[]>
   /** 列出宿主当前可用的模型提供商与模型。 */
   models: () => Promise<ProviderCatalog[]>
   /** 更新配置；取值规则由配置 store 统一校验。 */
   setConfig: (patch: unknown) => void
+}
+
+/** 对外暴露配置前脱敏自定义 API 密钥。 */
+export function sanitizeConfig(config: UpdaterConfig): UpdaterConfig {
+  if (typeof config.broadcastCustomApiKey !== 'string' || config.broadcastCustomApiKey === '') return config
+  return { ...config, broadcastCustomApiKey: MASKED_API_KEY }
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -159,7 +173,9 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   }
 
   get('status', async () => ({
-    snapshot: state.snapshot, config: state.config, history: state.history,
+    snapshot: state.snapshot,
+    config: sanitizeConfig(state.config),
+    history: state.history,
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
     build: BUILD_STAMP,
@@ -190,15 +206,30 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   })
   get('history', async () => ({ entries: await deps.history() }))
   get('broadcast', async query => {
-    const date = query.get('date') ?? undefined
+    const raw = query.get('date')
+    if (raw !== null && raw !== '' && !isValidBroadcastDate(raw)) return null
+    const date = raw === null || raw === '' ? undefined : raw
     return await deps.broadcast(date)
   })
   get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
+  get('broadcast-unread', async () => {
+    if (deps.broadcastUnread === undefined) return { date: null, unread: false }
+    return await deps.broadcastUnread()
+  })
+  post('broadcast-read', async body => {
+    const date = typeof body.date === 'string' ? body.date : ''
+    if (date === '' || !isValidBroadcastDate(date)) return { ok: false }
+    if (deps.markBroadcastRead === undefined) return { ok: false }
+    return await deps.markBroadcastRead(date)
+  })
   get('logs', async () => ({ lines: await deps.logs() }))
   get('models', async () => ({ providers: await deps.models() }))
   post('config', async body => {
-    deps.setConfig(body)
-    return { ok: true, config: state.config }
+    // 如果前端回传了脱敏占位符，保留原密钥而不覆盖。
+    const cleaned = { ...body }
+    if (cleaned.broadcastCustomApiKey === MASKED_API_KEY) delete cleaned.broadcastCustomApiKey
+    deps.setConfig(cleaned)
+    return { ok: true, config: sanitizeConfig(state.config) }
   })
 
   return () => { for (const dispose of disposers) dispose() }

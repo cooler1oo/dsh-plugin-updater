@@ -35,7 +35,7 @@
     "build": "node build.mjs",
     "build:test": "node build-test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node build-test.mjs && node --test tests/",
+    "test": "node build-test.mjs && node --test tests/*.test.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "smoke": "node scripts/smoke.mjs && node scripts/smoke-strict.mjs"
   },

@@ -91,7 +91,7 @@ export type Verdict =
 export const TRANSITIONS: Record<Phase, readonly Phase[]> = {
   idle: ['pending'],
   pending: ['stopping', 'failed', 'idle'],
-  stopping: ['relaunching', 'failed'],
+  stopping: ['relaunching', 'updating', 'failed'],
   relaunching: ['updating', 'failed'],
   updating: ['reenabling', 'failed'],
   reenabling: ['converged', 'failed'],
@@ -224,7 +224,11 @@ export function verdict(state: DeferredState, probe: DeferredProbe, policy: Defe
       ? { kind: 'continue' }
       : { kind: 'wait', reason: 'bootId 没变，还没真正重启' }
   }
-  if (state.phase === 'stopping') return { kind: 'wait', reason: '正在停宿主，等进程重启后继续' }
+  if (state.phase === 'stopping') {
+    return crossedRestartBoundary(state, probe.bootId())
+      ? { kind: 'continue' }
+      : { kind: 'wait', reason: '正在停宿主，等进程重启后继续' }
+  }
   return { kind: 'continue' }
 }
 

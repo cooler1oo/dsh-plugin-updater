@@ -23,7 +23,7 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 ## 界面
 
-插件面板分四个标签：
+插件面板分五个标签：
 
 | 标签 | 用途 |
 |---|---|
