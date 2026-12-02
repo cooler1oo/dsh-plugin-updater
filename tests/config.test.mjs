@@ -1,8 +1,8 @@
 /** 配置默认值与活动时段判定的测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { inActiveWindow } from '../lib/test/config.js'
-import { DEFAULT_CONFIG, normalizeConfig } from '../lib/test/config.js'
+import { inActiveWindow } from '../lib/test/shared/config.js'
+import { DEFAULT_CONFIG, normalizeConfig } from '../lib/test/shared/config.js'
 
 test('活动时段内返回 true', () => {
   assert.equal(inActiveWindow('08:00-23:10', new Date(2026, 10, 30, 12, 0)), true)

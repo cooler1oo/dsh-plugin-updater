@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ConfigStore, DEFAULT_CONFIG } from '../lib/test/config.js'
+import { ConfigStore } from '../lib/test/infra/config-store.js'
+import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 
 /** 建一个隔离的数据目录并切过去。 */
 function freshDir() {

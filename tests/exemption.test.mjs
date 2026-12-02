@@ -5,7 +5,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeExemption, applyExemption } from '../lib/test/exemption.js'
+import { mergeExemption } from '../lib/test/domain/exemption.js'
+import { applyExemption } from '../lib/test/infra/profile-file.js'
 
 const BASE = [
   'packages:',
