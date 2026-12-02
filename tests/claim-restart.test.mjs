@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { RESTART_NOTE, claimRestartPending } from '../lib/test/history.js'
+import { RESTART_NOTE, claimRestartPending } from '../lib/test/domain/history.js'
 
 /** 造一条直装成功的记录。 */
 function entry(overrides = {}) {

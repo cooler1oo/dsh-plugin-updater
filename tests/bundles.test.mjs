@@ -3,8 +3,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseNotifications } from '../lib/test/detector.js'
-import { mergeBundles } from '../lib/test/profile-file.js'
+import { parseNotifications } from '../lib/test/domain/detector.js'
+import { mergeBundles } from '../lib/test/infra/profile-file.js'
 
 test('link 安装的插件不进可更新列表', () => {
   const snap = parseNotifications({ updates: {
