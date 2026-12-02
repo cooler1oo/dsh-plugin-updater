@@ -1,0 +1,62 @@
+/**
+ * 模型调用的单元测试。
+ *
+ * 2026-12-02 的故障：播报一直记「模型返回空内容」。原因是消息内容按字符串发送，
+ * 宿主适配器只认内容块，模型收到的是空输入。这里锁住调用参数与空结果诊断。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createLlmClient } from '../lib/test/llm.js'
+
+/** 假模型服务：记录调用参数，按给定顺序吐块。 */
+function fakeService(chunks) {
+  const calls = []
+  return {
+    calls,
+    stream(options) {
+      calls.push(options)
+      return (async function* () { for (const chunk of chunks) yield chunk })()
+    },
+  }
+}
+
+test('消息按内容块发送，正文由 text-delta 拼接', async () => {
+  const service = fakeService([
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'text-delta', index: 0, text: '你好' },
+    { type: 'text-delta', index: 0, text: '，世界' },
+    { type: 'finish', reason: 'stop' },
+  ])
+  const text = await createLlmClient(service, {
+    provider: 'workbuddy', model: 'hy4flash-free', reasoningEffort: 'low',
+  }).complete('提示词')
+
+  assert.equal(text, '你好，世界')
+  const sent = service.calls[0]
+  assert.deepEqual(sent.messages, [{
+    role: 'user', content: [{ type: 'text', text: '提示词' }], source: { kind: 'user' },
+  }], '宿主只认内容块；字符串会被丢弃')
+  assert.equal(sent.provider, 'workbuddy')
+  assert.equal(sent.model, 'hy4flash-free')
+  assert.equal(sent.reasoningEffort, 'low')
+})
+
+test('推理过程的文本不算正文', async () => {
+  const service = fakeService([
+    { type: 'reasoning-delta', index: 0, text: '先想想' },
+    { type: 'text-delta', index: 0, text: '结论' },
+    { type: 'finish', reason: 'stop' },
+  ])
+  assert.equal(await createLlmClient(service, {}).complete('x'), '结论')
+})
+
+test('模型没输出正文时抛出带 finish 原因的错误', async () => {
+  await assert.rejects(
+    () => createLlmClient(fakeService([{ type: 'finish', reason: 'length' }]), {}).complete('x'),
+    /模型返回空内容（finish: length）/,
+  )
+  await assert.rejects(
+    () => createLlmClient(fakeService([{ type: 'usage', usage: {} }]), {}).complete('x'),
+    /模型返回空内容（finish: 无）/,
+  )
+})

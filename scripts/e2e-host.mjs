@@ -25,6 +25,8 @@ const { appendEntry } = await import('../lib/test/history.js')
 const { createRestartResume } = await import('../lib/test/resume-restart.js')
 const { mountRoutes } = await import('../lib/test/routes.js')
 const { schedule } = await import('../lib/test/restart-machine.js')
+const { generateWithRetry, formatDate } = await import('../lib/test/broadcast-scheduler.js')
+const broadcastFiles = await import('../lib/test/broadcast-file.js')
 
 const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
 const harnessEntry = fileURLToPath(new URL('./e2e-harness.js', import.meta.url))
@@ -155,9 +157,15 @@ function mountAll() {
     history: async () => historyStore.load(),
     stores: { pending: pendingStore, restart: restartStore },
     bootStartedAt,
-    broadcast: async () => null,
-    broadcastDates: async () => [],
-    broadcastUnread: async () => ({ date: null, unread: false }),
+    broadcast: async (date) => {
+      const target = date ?? broadcastFiles.listBroadcastDates()[0] ?? null
+      if (target === null) return null
+      const content = broadcastFiles.readBroadcast(target, `${target}-插件更新播报.md`)
+        ?? broadcastFiles.readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
+      return content === null ? null : { date: target, content }
+    },
+    broadcastDates: async () => broadcastFiles.listBroadcastDates(),
+    broadcastUnread: async () => ({ date: broadcastFiles.listBroadcastDates()[0] ?? null, unread: false }),
     markBroadcastRead: async () => ({ ok: true }),
     logs: async () => events,
     models: async () => [],
@@ -165,6 +173,19 @@ function mountAll() {
   }
   mounted = mountRoutes({ webServer }, state, deps)
 }
+
+// 用真实的播报链路生成一份今天的播报，供浏览器验证「播报」页能读到并渲染。
+const seededBroadcast = await generateWithRetry(
+  { complete: async () => '# 今日插件更新播报\n\n- **pkg** 1.0.0 → 2.0.0：更新链路已修好。\n\n对你的影响：更新后不用再手动重启。' },
+  {
+    write: broadcastFiles.writeBroadcast,
+    markPending: broadcastFiles.markPending,
+    listPending: broadcastFiles.listPendingDates,
+    clearPending: broadcastFiles.clearPending,
+  },
+  { date: formatDate(new Date()), updates: [], notes: {}, total: 1, generatedAt: '23:10', modelLabel: 'e2e / fake' },
+)
+if (!seededBroadcast.ok) throw new Error('播种播报失败：' + String(seededBroadcast.reason))
 
 const page = () => `<!doctype html><meta charset="utf-8"><title>更新台 E2E</title>
 <div id="root" style="padding:24px;font-family:system-ui"></div>
