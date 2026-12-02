@@ -22,6 +22,15 @@ export type Phase =
 /** 待办来源。 */
 export type DeferredSource = 'drain' | 'restart'
 
+/** 重启触发模式：自动批次走自动重启，手动更新/回退等用户点击一键重启。 */
+export type RestartMode = 'auto' | 'manual'
+
+/** 批量重启清单中的单个插件项。 */
+export interface RestartItem {
+  packageName: string
+  target: string
+}
+
 /** 失败原因。 */
 export interface DeferredFailure {
   code: string
@@ -31,14 +40,18 @@ export interface DeferredFailure {
 /** 一项延迟更新的状态；restart 落盘的 MachineState 就是它。 */
 export interface DeferredState {
   phase: Phase
-  /** 目标插件名。 */
+  /** 目标插件名（批量重启时保留首项，兼容旧版单包磁盘文件）。 */
   packageName: string
-  /** 目标版本。 */
+  /** 目标版本（批量重启时保留首项，兼容旧版单包磁盘文件）。 */
   target: string
   /** 来源：市场排队还是跨重启协调。 */
   source: DeferredSource
   /** 登记时间（ISO 字符串）。 */
   since: string
+  /** restart：同一更新批次中全部待重启插件清单；缺省时回退到顶层单包字段。 */
+  items?: RestartItem[]
+  /** restart：触发模式（缺省按 auto 兼容旧磁盘文件）。 */
+  mode?: RestartMode
   /** drain：排队说明，给界面和日志看。 */
   note?: string
   /** drain：市场那次操作的 id，收尾时用它查操作状态。 */
@@ -52,6 +65,33 @@ export interface DeferredState {
   /** 已重试次数。 */
   attempts: number
   updatedAt: string
+}
+
+/**
+ * 取出重启待办中的完整插件清单；兼容旧版没有 items 字段的单包磁盘文件。
+ */
+export function restartItemsOf(state: Pick<DeferredState, 'packageName' | 'target' | 'items'>): RestartItem[] {
+  if (Array.isArray(state.items) && state.items.length > 0) {
+    return state.items.map((item) => ({ packageName: item.packageName, target: item.target }))
+  }
+  return [{ packageName: state.packageName, target: state.target }]
+}
+
+/**
+ * 取出重启待办的触发模式；旧磁盘文件缺省按 auto 处理。
+ */
+export function restartModeOf(state: Pick<DeferredState, 'mode'>): RestartMode {
+  return state.mode === 'manual' ? 'manual' : 'auto'
+}
+
+/** 是否为已跨重启、必须无条件收尾的进行中阶段。 */
+export function isPostRestartPhase(phase: Phase): boolean {
+  return phase === 'stopping' || phase === 'relaunching' || phase === 'updating' || phase === 'reenabling'
+}
+
+/** 把待重启清单拼成日志可读串。 */
+export function formatRestartItems(state: Pick<DeferredState, 'packageName' | 'target' | 'items'>): string {
+  return restartItemsOf(state).map((item) => `${item.packageName}@${item.target}`).join(', ')
 }
 
 /**
@@ -130,6 +170,8 @@ export interface DeferredRegistration {
   source: DeferredSource
   /** 登记时间；不填用当前时间。 */
   since?: string
+  /** restart：触发模式（缺省为 auto）。 */
+  mode?: RestartMode
   /** drain：市场操作 id。 */
   operationId?: string
   /** drain：排队前的已装版本。 */
@@ -153,6 +195,12 @@ export function register(entry: DeferredRegistration): DeferredState {
     since: at,
     attempts: 0,
     updatedAt: at,
+    ...(entry.source === 'restart'
+      ? {
+          items: [{ packageName: entry.name, target: entry.target }],
+          mode: entry.mode ?? 'auto',
+        }
+      : {}),
     ...(entry.note === undefined || entry.note === '' ? {} : { note: entry.note }),
     ...(entry.operationId === undefined || entry.operationId === '' ? {} : { operationId: entry.operationId }),
     ...(entry.from === undefined || entry.from === '' ? {} : { from: entry.from }),
@@ -275,13 +323,13 @@ export interface DeferredStore {
 export interface DeferredBackend {
   drain: DeferredStore
   restart: {
-    register(name: string, target: string): Promise<DeferredState>
+    register(name: string, target: string, mode?: RestartMode): Promise<DeferredState>
   }
 }
 
 /** 调用方使用的统一队列接口。 */
 export interface DeferredQueue {
-  /** 登记一项待办；restart 可能因已有待办而返回现有状态。 */
+  /** 登记一项待办；restart 会去重追加到同一批次清单，进行中则返回现有状态。 */
   register(entry: DeferredRegistration): Promise<DeferredState | null>
   /** 当前仍有效的排队登记；没有时 null。 */
   drain(): Promise<DeferredState | null>
@@ -297,7 +345,7 @@ export interface DeferredQueue {
 export function createDeferredQueue(backend: DeferredBackend): DeferredQueue {
   return {
     async register(entry) {
-      if (entry.source === 'restart') return backend.restart.register(entry.name, entry.target)
+      if (entry.source === 'restart') return backend.restart.register(entry.name, entry.target, entry.mode)
       const state = register(entry)
       await backend.drain.save(state)
       return state

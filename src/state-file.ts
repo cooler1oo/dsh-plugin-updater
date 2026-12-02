@@ -6,8 +6,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import type { DeferredSource, DeferredState, DeferredStore, Phase } from './deferred.ts'
-import { register, TRANSITIONS } from './deferred.ts'
+import type { DeferredSource, DeferredState, DeferredStore, Phase, RestartItem, RestartMode } from './deferred.ts'
+import { register, restartItemsOf, restartModeOf, TRANSITIONS } from './deferred.ts'
 import type { HistoryEntry, HistoryStore } from './history.ts'
 import { statusOf } from './updater.ts'
 
@@ -36,6 +36,27 @@ export const RESTART_FILE = 'restart-state.json'
 /** 取非空字符串，其它一律 undefined。 */
 function text(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined
+}
+
+/** 解析可选的批量重启清单；仅保留有效条目，空或非法时回退 undefined（兼容旧单包文件）。 */
+function decodeItems(raw: unknown): RestartItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const items: RestartItem[] = []
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const rec = entry as Record<string, unknown>
+    const packageName = text(rec.packageName)
+    const target = text(rec.target)
+    if (packageName !== undefined && target !== undefined) {
+      items.push({ packageName, target })
+    }
+  }
+  return items.length > 0 ? items : undefined
+}
+
+/** 解析可选的重启触发模式。 */
+function decodeMode(raw: unknown): RestartMode | undefined {
+  return raw === 'auto' || raw === 'manual' ? raw : undefined
 }
 
 /**
@@ -78,6 +99,8 @@ function decode(raw: unknown, expected: DeferredSource): DeferredState | null {
   const bootBefore = text(parsed.bootBefore)
   const operationId = text(parsed.operationId)
   const from = text(parsed.from)
+  const items = expected === 'restart' ? decodeItems(parsed.items) : undefined
+  const mode = expected === 'restart' ? decodeMode(parsed.mode) : undefined
   const rawFailure = parsed.failure as { code?: unknown; message?: unknown } | undefined
   const failure = typeof rawFailure?.code === 'string' && typeof rawFailure.message === 'string'
     ? { code: rawFailure.code, message: rawFailure.message }
@@ -90,6 +113,8 @@ function decode(raw: unknown, expected: DeferredSource): DeferredState | null {
     since: parsed.since,
     attempts: typeof parsed.attempts === 'number' && Number.isFinite(parsed.attempts) ? parsed.attempts : 0,
     updatedAt: parsed.updatedAt,
+    ...(items === undefined ? {} : { items }),
+    ...(mode === undefined ? {} : { mode }),
     ...(note === undefined ? {} : { note }),
     ...(bootBefore === undefined ? {} : { bootBefore }),
     ...(failure === undefined ? {} : { failure }),
@@ -133,10 +158,37 @@ export function pendingView(state: DeferredState | null): { name: string; operat
   }
 }
 
-/** 对外状态接口的重启投影：只有 pending 阶段对外可见。 */
-export function restartView(state: DeferredState | null): { name: string; target: string; attempts: number } | null {
-  if (state === null || state.phase !== 'pending') return null
-  return { name: state.packageName, target: state.target, attempts: state.attempts }
+/** 对外状态接口的重启视图：如实透出等待、重启中与失败原因。 */
+export interface RestartView {
+  name: string
+  target: string
+  attempts: number
+  phase: 'pending' | 'relaunching' | 'failed'
+  mode: RestartMode
+  items: RestartItem[]
+  failureMessage?: string
+}
+
+/** 对外状态接口的重启投影：如实反映 pending / relaunching / failed，不再吞掉失败态。 */
+export function restartView(state: DeferredState | null): RestartView | null {
+  if (state === null || state.phase === 'converged' || state.phase === 'idle') return null
+  const phase: RestartView['phase'] = state.phase === 'pending'
+    ? 'pending'
+    : state.phase === 'failed'
+      ? 'failed'
+      : 'relaunching'
+  const view: RestartView = {
+    name: state.packageName,
+    target: state.target,
+    attempts: state.attempts,
+    phase,
+    mode: restartModeOf(state),
+    items: restartItemsOf(state),
+  }
+  if (phase === 'failed') {
+    view.failureMessage = state.failure?.message ?? '重启或收尾失败'
+  }
+  return view
 }
 
 /** 磁盘实现：更新历史。 */

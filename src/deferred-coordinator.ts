@@ -5,9 +5,9 @@
  * 防重入控制与触发点收拢到这一处，对外只暴露窄接口。
  */
 import type { Adapters } from './adapters.ts'
-import type { DeferredQueue, DeferredStore } from './deferred.ts'
-import { createDeferredQueue } from './deferred.ts'
-import type { HistoryEntry, HistoryRepository, Trigger } from './history.ts'
+import type { DeferredQueue, DeferredState, DeferredStore } from './deferred.ts'
+import { createDeferredQueue, formatRestartItems, progress, restartModeOf } from './deferred.ts'
+import type { HistoryRepository, Trigger } from './history.ts'
 import type { MachineActions } from './restart-machine.ts'
 import { resume, schedule } from './restart-machine.ts'
 import type { UpdaterState } from './state.ts'
@@ -18,7 +18,7 @@ import { drainDecision, repairRemoved, settleDeferred } from './update-flow.ts'
 export interface DeferredCoordinatorDeps {
   adapters: Pick<Adapters, 'market' | 'pnpm' | 'profile'>
   history: Pick<HistoryRepository, 'entries' | 'append' | 'claimRestartPending'>
-  state: Pick<UpdaterState, 'config' | 'snapshot' | 'setSnapshot' | 'setHistory'>
+  state: Pick<UpdaterState, 'config' | 'snapshot' | 'setSnapshot'>
   stores: {
     pending: DeferredStore
     restart: DeferredStore
@@ -36,10 +36,14 @@ export interface DeferredCoordinator {
   bindRunUpdate(fn: (name: string, trigger: Trigger) => Promise<RunOutcome>): void
   /** 收尾 drain 排队项（内置防重入）；返回是否确实落地结算了一条待办。 */
   settleDrain(): Promise<boolean>
-  /** 推进跨重启链路（内置防重入与孤儿记录认领）。 */
+  /** 推进跨重启链路（内置防重入与孤儿记录认领）；区分停宿主前与重开后收尾。 */
   advanceRestart(waitForReady?: boolean): Promise<void>
+  /** 用户点击一键重启或重试失败待办：绕过 allowRestart 与活跃会话限制直接推进。 */
+  forceRestart(): Promise<DeferredState | null>
+  /** 清除失败或放弃的重启待办；原本有待办时返回 true。 */
+  dismissRestart(): Promise<boolean>
   /** 当前是否有重启待办；调度器据此判断「这批装完了要不要重启」。 */
-  restartPending(): Promise<{ packageName: string; target: string; phase: string } | null>
+  restartPending(): Promise<DeferredState | null>
 }
 
 /**
@@ -53,7 +57,7 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
 
   const queue: DeferredQueue = createDeferredQueue({
     drain: stores.pending,
-    restart: { register: (pkgName, target) => schedule(stores.restart, pkgName, target) },
+    restart: { register: (pkgName, target, mode) => schedule(stores.restart, pkgName, target, mode) },
   })
 
   let runUpdateFn: ((name: string, trigger: Trigger) => Promise<RunOutcome>) | null = null
@@ -73,6 +77,38 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     log(`发现 ${key} 已装好但还没重启生效，安排重启 DSH 加载新版本`)
   }
 
+  const buildActions = (): MachineActions => ({
+    ...adapters.profile.hostActions({
+      restartWhenIdleOnly: () => state.config.restartWhenIdleOnly,
+      hideWindowOnRestart: () => state.config.hideWindowOnRestart,
+    }),
+    runUpdate: async (name: string, target: string) => {
+      const inSnapshot = (): boolean => state.snapshot.items.some((item) => item.name === name)
+      if (!inSnapshot()) state.setSnapshot(await adapters.market.detect())
+      if (!inSnapshot()) {
+        const installed = (await adapters.market.installedVersions())?.[name] ?? null
+        if (installed !== null && installed === target) {
+          return { ok: true, message: '重启后已由市场装好' }
+        }
+      }
+      if (runUpdateFn === null) return { ok: false, message: '更新编排未绑定' }
+      const result = await runUpdateFn(name, 'restart-resume')
+      return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
+    },
+  })
+
+  const logSettled = (saved: DeferredState, settled: DeferredState | null): void => {
+    const label = formatRestartItems(saved)
+    const phase = settled === null ? 'converged' : settled.phase
+    if (phase === 'converged') {
+      log(`重启后更新完成并已重新启用：${label}（下次启动 DSH 时加载）`)
+      return
+    }
+    if (phase !== 'pending') {
+      log(`重启后更新 ${label}：${phase}${settled?.failure === undefined ? '' : ` ${settled.failure.message}`}`)
+    }
+  }
+
   const settleDrain = async (): Promise<boolean> => {
     if (settling) return false
     settling = true
@@ -84,12 +120,11 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (decision.kind === 'failed') {
         await repairRemoved(adapters, pending.packageName, pending.from ?? '', log)
       }
-      const next: HistoryEntry[] = await settleDeferred(
+      await settleDeferred(
         { load: async () => history.entries, append: (e) => history.append(e), replace: async () => undefined },
         pending,
         decision,
       )
-      state.setHistory(next)
       await stores.pending.clear()
       log(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
       return true
@@ -106,47 +141,57 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     advancing = true
     try {
       if (waitForReady) await adapters.market.waitReady()
-      if (!state.config.allowRestart) {
-        const blocked = await stores.restart.load()
-        if (blocked !== null) {
-          log(`重启后更新待办（${blocked.packageName}@${blocked.target}）：配置禁止自动重启，等你手动重启`)
+      let saved = await stores.restart.load()
+      if (saved === null) {
+        if (!state.config.allowRestart) return
+        await claimOrphan()
+        saved = await stores.restart.load()
+        if (saved === null) return
+      }
+
+      // 停宿主前（pending）严格区分手动/自动模式与 allowRestart 开关；
+      // 一旦进入非 pending 的跨重启续做阶段（stopping/relaunching/updating/reenabling），
+      // 不受 allowRestart 或 manual 拦截，无条件完成收敛与全部插件重新启用。
+      if (saved.phase === 'pending') {
+        if (restartModeOf(saved) === 'manual') return
+        if (!state.config.allowRestart) {
+          log(`重启后更新待办（${formatRestartItems(saved)}）：配置禁止自动重启，等你手动重启`)
+          return
         }
-        return
       }
-      if ((await stores.restart.load()) === null) await claimOrphan()
-      const saved = await stores.restart.load()
-      if (saved === null) return
-      const actions: MachineActions = {
-        ...adapters.profile.hostActions({
-          restartWhenIdleOnly: () => state.config.restartWhenIdleOnly,
-          hideWindowOnRestart: () => state.config.hideWindowOnRestart,
-        }),
-        runUpdate: async (name: string) => {
-          const inSnapshot = (): boolean => state.snapshot.items.some((item) => item.name === name)
-          if (!inSnapshot()) state.setSnapshot(await adapters.market.detect())
-          if (!inSnapshot()) {
-            const installed = (await adapters.market.installedVersions())?.[name] ?? null
-            if (installed !== null && installed === saved.target) {
-              return { ok: true, message: '重启后已由市场装好' }
-            }
-          }
-          if (runUpdateFn === null) return { ok: false, message: '更新编排未绑定' }
-          const result = await runUpdateFn(name, 'restart-resume')
-          return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
-        },
-      }
-      const settled = await resume(stores.restart, actions)
-      const phase = settled === null ? 'converged' : settled.phase
-      if (phase === 'converged') {
-        log(`重启后更新完成并已重新启用：${saved.packageName}@${saved.target}（下次启动 DSH 时加载）`)
-        return
-      }
-      if (phase !== 'pending') {
-        log(`重启后更新 ${saved.packageName}@${saved.target}：${phase}${settled?.failure === undefined ? '' : ` ${settled.failure.message}`}`)
-      }
+
+      const settled = await resume(stores.restart, buildActions())
+      logSettled(saved, settled)
     } finally {
       advancing = false
     }
+  }
+
+  const forceRestart = async (): Promise<DeferredState | null> => {
+    if (advancing) return await stores.restart.load()
+    advancing = true
+    try {
+      let saved = await stores.restart.load()
+      if (saved === null) return null
+      if (saved.phase === 'failed') {
+        saved = progress(saved, 'pending', { failure: undefined })
+        await stores.restart.save(saved)
+      }
+      const settled = await resume(stores.restart, buildActions(), { ignoreActiveSessions: true })
+      logSettled(saved, settled)
+      return settled
+    } finally {
+      advancing = false
+    }
+  }
+
+  const dismissRestart = async (): Promise<boolean> => {
+    const saved = await stores.restart.load()
+    if (saved === null) return false
+    if (saved.phase !== 'failed' && saved.phase !== 'pending') return false
+    await stores.restart.clear()
+    log(`已清除重启待办：${formatRestartItems(saved)}`)
+    return true
   }
 
   return {
@@ -156,6 +201,8 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     },
     settleDrain,
     advanceRestart,
+    forceRestart,
+    dismissRestart,
     restartPending() {
       return stores.restart.load()
     },
