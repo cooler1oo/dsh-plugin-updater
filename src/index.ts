@@ -26,8 +26,8 @@ import {
 import { createDailyBroadcast } from './daily-broadcast.ts'
 import { createLlmClient, createCustomLlmClient, findLlmService, listModelProviders } from './llm.ts'
 import type { LlmClient } from './broadcast.ts'
-import { resume, schedule } from './restart-machine.ts'
-import type { MachineActions } from './restart-machine.ts'
+import { schedule } from './restart-machine.ts'
+import { createRestartResume } from './resume-restart.ts'
 import { createAdapters } from './adapters.ts'
 import { createRunUpdate, drainDecision, settleDeferred, repairRemoved } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
@@ -53,6 +53,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const configStore = new ConfigStore()
   const state = new UpdaterState(configStore.load(config))
   const adapters = createAdapters()
+  // 宿主进程的启动时刻：早于它写下的"重启后生效"提示，说明那次重启已经发生过。
+  const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
   const changelog = createChangelogClient(baseUrl)
   // 一份待办一个存储实例：排队文件与重启文件共用同一套读写。
   const pendingStore = createDeferredStore(PENDING_FILE)
@@ -70,50 +72,21 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   /** 重排巡查定时器的回调，由 scheduler effect 挂载，改小检查间隔时立即生效。 */
   let rescheduleTick: (() => void) | null = null
 
-  /** 推进跨进程重启链路的入口（防重入），在启动时与排入重启待办后均可触发。 */
-  let resumingRestart = false
-  const resumeLastRestart = async (waitForReady: boolean): Promise<void> => {
-    if (resumingRestart) return
-    resumingRestart = true
-    try {
-      if (waitForReady) await adapters.market.waitReady()
-      const saved = await restartStore.load()
-      if (saved === null) return
-      if (!state.config.allowRestart) {
-        logInfo(`重启后更新待办（${saved.packageName}@${saved.target}）：配置禁止自动重启，等你手动重启`)
-        return
-      }
-      const host = adapters.profile.hostActions({
-        restartWhenIdleOnly: () => state.config.restartWhenIdleOnly,
-        hideWindowOnRestart: () => state.config.hideWindowOnRestart,
-      })
-      const actions: MachineActions = {
-        ...host,
-        // 续跑时的更新走同一条路径：市场失败仍有 pnpm 直装兜底。
-        runUpdate: async (pkgName: string) => {
-          // 启动瞬间快照还是空的，先拉一次再更新，否则会被当成「不在可更新列表」。
-          if (!state.snapshot.items.some((item) => item.name === pkgName)) {
-            state.setSnapshot(await adapters.market.detect())
-          }
-          // 市场可能已经趁启动把事情做完：版本对上就算完成，别再去点一次。
-          if (!state.snapshot.items.some((item) => item.name === pkgName)) {
-            const installed = (await adapters.market.installedVersions())?.[pkgName] ?? null
-            if (installed !== null && installed === saved.target) return { ok: true, message: '重启后已由市场装好' }
-          }
-          const result = await runUpdate(pkgName, 'restart-resume')
-          return result.message === undefined ? { ok: result.ok } : { ok: result.ok, message: result.message }
-        },
-      }
-      const settled = await resume(restartStore, actions)
-      if (settled === null) {
-        logInfo(`重启后更新完成并已重新启用：${saved.packageName}@${saved.target}（下次启动 DSH 时加载）`)
-        return
-      }
-      logInfo(`重启后更新 ${saved.packageName}@${saved.target}：${settled.phase}${settled.failure === undefined ? '' : ` ${settled.failure.message}`}`)
-    } finally {
-      resumingRestart = false
-    }
-  }
+  /** 推进跨进程重启链路的入口（工厂内部防重入），启动时与排入待办后均可触发。 */
+  const resumeLastRestart = createRestartResume({
+    store: restartStore,
+    config: () => state.config,
+    hostActions: (options) => adapters.profile.hostActions(options),
+    snapshotHas: (pkgName) => state.snapshot.items.some((item) => item.name === pkgName),
+    detect: () => adapters.market.detect(),
+    setSnapshot: (snapshot) => { state.setSnapshot(snapshot) },
+    installedVersions: () => adapters.market.installedVersions(),
+    runUpdate,
+    history: () => state.history,
+    bootStartedAt: () => bootStartedAt,
+    waitReady: () => adapters.market.waitReady(),
+    log: logInfo,
+  })
 
   /**
    * 依次更新全部可更新插件。
@@ -274,6 +247,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         changelog: async (pkgName, target) => await changelog.fetch(pkgName, target),
         history: async () => await adapters.history.load(),
         stores: { pending: pendingStore, restart: restartStore },
+        bootStartedAt,
         broadcast: async (date) => {
           const target = date ?? listBroadcastDates()[0] ?? daily.today()
           const content = readBroadcast(target, `${target}-插件更新播报.md`)
@@ -370,6 +344,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (!inActiveWindow(state.config.activeWindow)) return
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
+        // 重启待办常常卡在"等会话结束"：每轮都再看一眼，不必等下次启动才继续。
+        await resumeLastRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
         const snapshot = await adapters.market.detect()
         // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。
         if (snapshot.error === undefined || snapshot.error === '') {

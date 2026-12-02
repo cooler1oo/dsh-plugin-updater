@@ -8,6 +8,7 @@ import type { Snapshot, UpdaterConfig } from './types.ts'
 import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
+import { markEffective } from './history.ts'
 import type { RollbackOption } from './rollback-plan.ts'
 import type { ChangelogResult } from './changelog.ts'
 import type { DeferredStore } from './deferred.ts'
@@ -60,6 +61,8 @@ export interface RouteDeps {
   changelog: (name: string, target?: string) => Promise<ChangelogResult>
   /** 读取历史。 */
   history: () => Promise<HistoryEntry[]>
+  /** 本次宿主进程启动时间（ISO）；用来判断「重启后生效」的提示该不该改口。 */
+  bootStartedAt?: string
   /** 两个待办存储：与协调器、收尾逻辑共用同一实例。 */
   stores: { pending: DeferredStore; restart: DeferredStore }
   /** 读取某天的播报。 */
@@ -175,7 +178,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   get('status', async () => ({
     snapshot: state.snapshot,
     config: sanitizeConfig(state.config),
-    history: state.history,
+    history: markEffective(state.history, deps.bootStartedAt),
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
     build: BUILD_STAMP,
@@ -204,7 +207,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
       return { kind: 'none', commits: [] }
     }
   })
-  get('history', async () => ({ entries: await deps.history() }))
+  get('history', async () => ({ entries: markEffective(await deps.history(), deps.bootStartedAt) }))
   get('broadcast', async query => {
     const raw = query.get('date')
     if (raw !== null && raw !== '' && !isValidBroadcastDate(raw)) return null

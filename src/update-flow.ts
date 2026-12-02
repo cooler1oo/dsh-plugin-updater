@@ -6,6 +6,7 @@
  */
 import type { Adapters } from './adapters.ts'
 import type { HistoryEntry, Trigger } from './history.ts'
+import { RESTART_NOTE } from './history.ts'
 import type { UpdaterState } from './state.ts'
 import type { UpdateOutcome, UpdateStatus } from './updater.ts'
 import type { DeferredQueue, DeferredState, Verdict } from './deferred.ts'
@@ -217,7 +218,8 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       log(`直装 ${name}@${item.target}：${direct.detail}`)
       outcome = {
         name, from: item.installed, to: item.target ?? item.installed, result: 'succeeded',
-        note: '已覆盖安装，重启 DSH 后生效', finishedAt: new Date().toISOString(),
+        // 文件换了，但正在运行的宿主还是旧代码：重启才算真正装上。
+        status: 'restart-required', note: `已覆盖安装，${RESTART_NOTE}`, finishedAt: new Date().toISOString(),
       }
     } else {
       if (direct !== null) log(`直装 ${name}@${item.target} 失败，转市场：${direct.detail}`)
@@ -259,7 +261,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       if (rebuilt.ok) {
         final = {
           name, from: outcome.from, to: item.target, result: 'succeeded',
-          note: '原目录损坏，已清理残留并重新直装，重启 DSH 后生效',
+          status: 'restart-required', note: `原目录损坏，已清理残留并重新直装，${RESTART_NOTE}`,
           finishedAt: new Date().toISOString(),
           ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
         }
@@ -270,7 +272,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       if (direct.ok) {
         final = {
           name, from: outcome.from, to: item.target, result: 'succeeded',
-          note: '市场通道失败，已用 pnpm 直装，重启 DSH 后生效',
+          status: 'restart-required', note: `市场通道失败，已用 pnpm 直装，${RESTART_NOTE}`,
           finishedAt: new Date().toISOString(),
           ...(outcome.operationId === undefined ? {} : { operationId: outcome.operationId }),
         }
@@ -335,6 +337,10 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
     if (final.result === 'succeeded') {
       // 快照里的这一项已经过时：不删掉，界面会一直显示「可更新」。
       state.setSnapshot({ ...state.snapshot, items: state.snapshot.items.filter(item => item.name !== name) })
+      // 已排进重启：本轮到此为止，剩下的插件等重启后下一轮再装。
+      if (pendingRestart) {
+        return { ...entry, ok: true, halted: true, message: entry.note ?? `${name} 已装到 ${entry.to}，已安排重启 DSH 加载新版本` }
+      }
       return entry.note === undefined
         ? { ...entry, ok: true }
         : { ...entry, ok: true, message: entry.note }
