@@ -53,6 +53,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const configStore = new ConfigStore()
   const state = new UpdaterState(configStore.load(config))
   const adapters = createAdapters()
+  // 宿主进程的启动时刻：早于它写下的"重启后生效"提示，说明那次重启已经发生过。
+  const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
   const changelog = createChangelogClient(baseUrl)
   // 一份待办一个存储实例：排队文件与重启文件共用同一套读写。
   const pendingStore = createDeferredStore(PENDING_FILE)
@@ -109,7 +111,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         logInfo(`重启后更新完成并已重新启用：${saved.packageName}@${saved.target}（下次启动 DSH 时加载）`)
         return
       }
-      logInfo(`重启后更新 ${saved.packageName}@${saved.target}：${settled.phase}${settled.failure === undefined ? '' : ` ${settled.failure.message}`}`)
+      // pending 只是"在等会话结束"，每轮巡查都会经过一次，不该每 30 秒刷一条日志。
+      if (settled.phase !== 'pending') {
+        logInfo(`重启后更新 ${saved.packageName}@${saved.target}：${settled.phase}${settled.failure === undefined ? '' : ` ${settled.failure.message}`}`)
+      }
     } finally {
       resumingRestart = false
     }
@@ -274,6 +279,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         changelog: async (pkgName, target) => await changelog.fetch(pkgName, target),
         history: async () => await adapters.history.load(),
         stores: { pending: pendingStore, restart: restartStore },
+        bootStartedAt,
         broadcast: async (date) => {
           const target = date ?? listBroadcastDates()[0] ?? daily.today()
           const content = readBroadcast(target, `${target}-插件更新播报.md`)
@@ -370,6 +376,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (!inActiveWindow(state.config.activeWindow)) return
         // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
         await settlePending()
+        // 重启待办常常卡在"等会话结束"：每轮都再看一眼，不必等下次启动才继续。
+        await resumeLastRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
         const snapshot = await adapters.market.detect()
         // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。
         if (snapshot.error === undefined || snapshot.error === '') {

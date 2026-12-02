@@ -37,6 +37,30 @@ export async function appendEntry(store: HistoryStore, entry: HistoryEntry, limi
   return next
 }
 
+/** 直装类成功写在备注里的固定说法；重启后要改口成"已生效"。 */
+export const RESTART_NOTE = '重启 DSH 后生效'
+
+/**
+ * 把重启前写下的「重启 DSH 后生效」改成「已生效」。
+ *
+ * 记录的完成时间早于本次进程启动，就说明中间真的重启过、新版本已被加载；
+ * 只有接口返回时才算，历史文件本身不改。
+ * @param entries - 全部历史。
+ * @param bootStartedAt - 本次宿主进程启动时间（ISO）。
+ * @returns 改过口的历史（新数组，未变动的条目原样复用）。
+ */
+export function markEffective(entries: HistoryEntry[], bootStartedAt?: string): HistoryEntry[] {
+  if (bootStartedAt === undefined || bootStartedAt === '') return entries
+  const started = Date.parse(bootStartedAt)
+  if (!Number.isFinite(started)) return entries
+  return entries.map(entry => {
+    if (typeof entry.note !== 'string' || !entry.note.includes(RESTART_NOTE)) return entry
+    const finished = Date.parse(entry.finishedAt)
+    if (!Number.isFinite(finished) || finished >= started) return entry
+    return { ...entry, note: entry.note.replace(RESTART_NOTE, '已生效'), needsRestart: false }
+  })
+}
+
 /** 同一插件同一目标版本最近一次尝试的时间（毫秒）；从没试过返回 null。 */
 export function lastAttemptAt(entries: HistoryEntry[], name: string, target: string): number | null {
   let latest: number | null = null
