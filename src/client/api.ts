@@ -1,7 +1,7 @@
 /** 前端访问 host 的 HTTP 封装。 */
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdaterConfig } from '../types.ts'
-import type { RollbackOption } from '../rollback-plan.ts'
+import type { RollbackOption } from '../rollback.ts'
 import type { ChangelogResult } from '../changelog.ts'
 
 /** 状态响应体。 */

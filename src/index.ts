@@ -1,28 +1,24 @@
 /**
  * 插件更新台 —— host 侧入口。
  *
- * 负责把各个模块接在一起：检测 → 豁免 → 更新 → 记录。
+ * 负责把各深模块接在一起：配置 → 检测 → 更新编排 → 排队/重启协调 → 回退 → 路由。
  * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { ConfigStore } from './config.ts'
+import { ConfigStore, inActiveWindow } from './config.ts'
 import { UpdaterState } from './state.ts'
-import { lastAttemptAt, markEffective } from './history.ts'
-import type { HistoryEntry } from './history.ts'
-import { pruneHistory } from './history-prune.ts'
-import { rollbackOptions } from './rollback-plan.ts'
+import { createHistoryRepository } from './history.ts'
+import { createRollbackController } from './rollback.ts'
 import type { UpdaterConfig } from './types.ts'
 import { mountRoutes } from './routes.ts'
-import { baseUrl, setMarketPort } from './market.ts'
-import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
-import { createDeferredQueue } from './deferred.ts'
+import { setMarketPort } from './market.ts'
+import { createDeferredStore, createHistoryStore, PENDING_FILE, RESTART_FILE } from './state-file.ts'
 import { createChangelogClient } from './changelog.ts'
-import { schedule } from './restart-machine.ts'
-import { createRestartResume } from './resume-restart.ts'
+import { readRegistry } from './pnpm-update.ts'
+import { createDeferredCoordinator } from './deferred-coordinator.ts'
 import { createAdapters } from './adapters.ts'
-import { createRunUpdate, drainDecision, settleDeferred, repairRemoved } from './update-flow.ts'
+import { createRunUpdate } from './update-flow.ts'
 import { logError, logInfo, readLogTail } from './log.ts'
-import { inActiveWindow } from './window.ts'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-plugin-updater'
@@ -30,132 +26,59 @@ export const name = 'dsh-plugin-updater'
 /** 依赖的宿主服务。 */
 export const inject = ['webServer']
 
-export { DEFAULT_CONFIG, normalizeConfig } from './config.ts'
+export { DEFAULT_CONFIG, normalizeConfig, inActiveWindow } from './config.ts'
 
 /** 自动更新对同一版本的冷静期：失败后 30 分钟内不再自动重试。 */
 const AUTO_RETRY_COOLDOWN_MS = 30 * 60_000
-
-/** 对外再导出活动时段判定，便于测试与排查。 */
-export { inActiveWindow }
 
 /** 挂载插件。 */
 export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   logInfo('apply() entered')
   const configStore = new ConfigStore()
   const state = new UpdaterState(configStore.load(config))
-  const adapters = createAdapters()
-  // 宿主进程的启动时刻：早于它写下的"重启后生效"提示，说明那次重启已经发生过。
+  const historyRepo = createHistoryRepository(createHistoryStore())
+  const adapters = { ...createAdapters(), history: historyRepo }
   const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
-  const changelog = createChangelogClient()
-  // 一份待办一个存储实例：排队文件与重启文件共用同一套读写。
+  const changelog = createChangelogClient({ registryOf: readRegistry })
+
   const pendingStore = createDeferredStore(PENDING_FILE)
   const restartStore = createDeferredStore(RESTART_FILE)
-  // drain 与 restart 是同一个延迟更新接口的两个适配：登记按来源分派到各自存储。
-  const deferred = createDeferredQueue({
-    drain: pendingStore,
-    restart: { register: (pkgName, target) => schedule(restartStore, pkgName, target) },
+  const coordinator = createDeferredCoordinator({
+    adapters,
+    history: historyRepo,
+    state,
+    stores: { pending: pendingStore, restart: restartStore },
+    bootStartedAt: () => bootStartedAt,
+    log: logInfo,
+    onError: logError,
   })
 
-  // 更新编排：走市场还是 pnpm、何时快照/恢复 bundles、何时排队重启、写什么历史
-  // 都收在 update-flow 里；这里只把生产环境的适配器与磁盘队列接进去。
-  const runUpdate = createRunUpdate({ state, ...adapters, deferred })
+  const runUpdate = createRunUpdate({ state, ...adapters, deferred: coordinator.queue })
+  coordinator.bindRunUpdate(runUpdate)
+
+  const rollback = createRollbackController({
+    market: adapters.market,
+    pnpm: adapters.pnpm,
+    history: historyRepo,
+    onHistoryChange: (entries) => { state.setHistory(entries) },
+  })
 
   /** 重排巡查定时器的回调，由 scheduler effect 挂载，改小检查间隔时立即生效。 */
   let rescheduleTick: (() => void) | null = null
 
-  /** 推进跨进程重启链路的入口（工厂内部防重入），启动时与排入待办后均可触发。 */
-  const resumeLastRestart = createRestartResume({
-    store: restartStore,
-    config: () => state.config,
-    hostActions: (options) => adapters.profile.hostActions(options),
-    snapshotHas: (pkgName) => state.snapshot.items.some((item) => item.name === pkgName),
-    detect: () => adapters.market.detect(),
-    setSnapshot: (snapshot) => { state.setSnapshot(snapshot) },
-    installedVersions: () => adapters.market.installedVersions(),
-    runUpdate,
-    history: () => state.history,
-    bootStartedAt: () => bootStartedAt,
-    waitReady: () => adapters.market.waitReady(),
-    log: logInfo,
-  })
-
-  /**
-   * 依次更新全部可更新插件。
-   *
-   * 必须串行：市场同一时刻只允许一个更新操作，并发提交只会互相打断。
-   * 一旦某个插件被排进队列或被市场拒绝，后面的再点也没有意义，直接停。
-   */
+  /** 依次串行更新全部可更新插件。 */
   const runUpdateAll = async (): Promise<{ ok: boolean; done: number; message?: string }> => {
     const items = [...state.snapshot.items]
     let done = 0
     for (const item of items) {
       const result = await runUpdate(item.name)
-      if (result.needsRestart === true && state.config.allowRestart) {
-        void resumeLastRestart(false).catch((error: unknown) => { logError('restart-trigger', error) })
-      }
-      if (result.halted === true) {
-        return { ok: done > 0, done, message: result.message }
-      }
-      if (result.ok) {
-        done += 1
-      }
+      coordinator.onUpdateResult(result)
+      if (result.halted === true) return { ok: done > 0, done, message: result.message }
+      if (result.ok) done += 1
     }
     return { ok: true, done }
   }
 
-  /**
-   * 回退一个插件。
-   *
-   * 严格按未回退的成功更新记录匹配：优先走该记录的市场操作 id，没有操作 id
-   * （例如直装记录）或市场拒绝时改用直装退回该记录的旧版本，绝不跨记录误借旧操作 id。
-   */
-  const rollbackPlugin = async (pkgName: string, version?: string): Promise<{ ok: boolean; message?: string }> => {
-    const succeeded = state.history.filter(
-      h => h.name === pkgName && h.result === 'succeeded' && h.to !== '' && h.note !== '回退' && h.rolledBackAt === undefined,
-    )
-    const latest = succeeded[0]
-    const isLatest = version === undefined || version === '' || version === latest?.from
-    const targetRecord = isLatest ? latest : succeeded.find(h => h.from === version)
-    if (targetRecord === undefined) {
-      return { ok: false, message: version === undefined || version === '' ? '没有可供回退的恢复点' : `没有可回退到 ${String(version)} 的成功记录` }
-    }
-
-    let done: { ok: boolean; message?: string }
-    if (targetRecord.operationId !== undefined) {
-      const viaMarket = await adapters.market.rollback(targetRecord.operationId)
-      if (viaMarket.ok) {
-        done = viaMarket
-      } else if (targetRecord.from !== '') {
-        const direct = await adapters.pnpm.install(pkgName, targetRecord.from)
-        done = direct.ok
-          ? { ok: true }
-          : { ok: false, message: `${viaMarket.message ?? '市场回退失败'}；直装也失败：${direct.detail}` }
-      } else {
-        done = viaMarket
-      }
-    } else if (targetRecord.from !== '') {
-      // 直装更新不经过市场，没有恢复点；直接装回上一版。
-      const direct = await adapters.pnpm.install(pkgName, targetRecord.from)
-      done = direct.ok ? { ok: true } : { ok: false, message: direct.detail }
-    } else {
-      return { ok: false, message: '没有可供回退的恢复点' }
-    }
-    if (!done.ok) return done
-
-    const to = targetRecord.from
-    const finishedAt = new Date().toISOString()
-    const next = state.history.map(entry => entry === targetRecord ? { ...entry, rolledBackAt: finishedAt, rolledBackTo: to } : entry)
-    await adapters.history.replace(next)
-    state.setHistory(next)
-    const entry: HistoryEntry = {
-      name: pkgName, from: latest?.to ?? targetRecord.to, to, result: 'succeeded', note: '回退',
-      trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
-    }
-    state.setHistory(await adapters.history.append(entry))
-    return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
-  }
-
-  // 宿主的 Web 服务必须经 ctx.inject 回调取得；直接读 ctx.webServer 是 undefined。
   ctx.inject(['webServer'], (webCtx: unknown) => {
     const ws = (webCtx as { webServer?: { port?: number } }).webServer
     setMarketPort(ws?.port)
@@ -170,16 +93,14 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         },
         update: async (pkgName) => {
           const result = await runUpdate(pkgName)
-          if (result.needsRestart === true && state.config.allowRestart) {
-            void resumeLastRestart(false).catch((error: unknown) => { logError('restart-trigger', error) })
-          }
+          coordinator.onUpdateResult(result)
           return result
         },
         updateAll: runUpdateAll,
-        rollback: rollbackPlugin,
-        rollbackVersions: (pkgName) => rollbackOptions(state.history, pkgName, new Date()),
+        rollback: (pkgName, version) => rollback.rollbackManual(pkgName, version),
+        rollbackVersions: (pkgName) => rollback.options(pkgName),
         changelog: async (pkgName, target) => await changelog.fetch(pkgName, target),
-        history: async () => await adapters.history.load(),
+        history: async () => historyRepo.entries,
         stores: { pending: pendingStore, restart: restartStore },
         bootStartedAt,
         logs: async () => readLogTail(200),
@@ -198,86 +119,38 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   })
 
   ctx.effect(() => {
-    void resumeLastRestart(true).catch((error: unknown) => { logError('restart-resume', error) })
+    void coordinator.advanceRestart(true).catch((error: unknown) => { logError('restart-resume', error) })
     return () => undefined
   }, 'dsh-plugin-updater: restart-resume')
 
   ctx.effect(() => {
-    /** 当天的清理是否已经做过（按本机日期判断）。 */
-    let prunedDay = ''
-    /**
-     * 按保留期清理历史并写回。
-     *
-     * 启动时跑一次，之后每天第一次巡查再跑一次；失败不影响更新，下次巡查重试。
-     */
     const pruneIfDue = async (): Promise<void> => {
-      const day = new Date().toDateString()
-      if (prunedDay === day) return
       try {
-        const entries = await adapters.history.load()
-        const kept = pruneHistory(entries, new Date(), state.config.historyRetentionDays)
-        if (kept.length !== entries.length) {
-          await adapters.history.replace(kept)
-          state.setHistory(kept)
-          logInfo(`历史清理：删除 ${entries.length - kept.length} 条超过 ${state.config.historyRetentionDays} 天的记录`)
+        const removed = await historyRepo.pruneIfDue(state.config.historyRetentionDays)
+        state.setHistory(historyRepo.entries)
+        if (removed > 0) {
+          logInfo(`历史清理：删除 ${removed} 条超过 ${state.config.historyRetentionDays} 天的记录`)
         }
-        prunedDay = day
       } catch (error) {
         logError('prune-history', error)
       }
     }
 
-    // 定时器与巡查都会调收尾：单轮最坏要等两分钟，不串行就会并发重入、互相覆盖历史。
-    let settling = false
-    const settlePendingNow = async (): Promise<void> => {
-      const pending = await pendingStore.load()
-      if (pending === null) return
-      try {
-        const decision = await drainDecision(adapters.market, pending)
-        if (decision.kind === 'wait' || decision.kind === 'continue') return
-        // 排队项是市场自己在关机时执行的：它失败后删掉了插件也不会告诉我们，只能这里补。
-        if (decision.kind === 'failed') await repairRemoved(adapters, pending.packageName, pending.from ?? '', logInfo)
-        state.setHistory(await settleDeferred(adapters.history, pending, decision))
-        await pendingStore.clear()
-        logInfo(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
-      } catch (error) {
-        logError('settlePending', error)
-      }
-    }
-    const settlePending = async (): Promise<void> => {
-      if (settling) return
-      settling = true
-      try {
-        await settlePendingNow()
-      } finally {
-        settling = false
-      }
-    }
-
-    /**
-     * 重启之后，把重启前写下的「重启 DSH 后生效」落实成「已生效」并写回磁盘。
-     * 只改显示不够：磁盘上的历史也要改口，否则刷新或重启后又变回旧提示。
-     */
     const markEffectiveNow = async (): Promise<void> => {
-      const next = markEffective(state.history, bootStartedAt)
-      if (!next.some((entry, index) => entry !== state.history[index])) return
-      state.setHistory(next)
-      await adapters.history.replace(next)
+      if (await historyRepo.markEffective(bootStartedAt)) {
+        state.setHistory(historyRepo.entries)
+      }
     }
 
     let ticking = false
     const tickOnce = async (): Promise<void> => {
       try {
         await pruneIfDue()
-        // 放在时段判断之前：半夜重启完成的更新，早上开 DSH 时也要立刻改口。
         await markEffectiveNow()
         if (!inActiveWindow(state.config.activeWindow)) return
-        // 排队项可能早就完成了：每轮先看它一眼，完成就落历史并放行后续更新。
-        await settlePending()
-        // 重启待办常常卡在"等会话结束"：每轮都再看一眼，不必等下次启动才继续。
-        await resumeLastRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
+        await coordinator.settleDrain()
+        await coordinator.advanceRestart(false).catch((error: unknown) => { logError('restart-tick', error) })
         const snapshot = await adapters.market.detect()
-        // 检测失败时保留上一次的列表：把界面清成 0 个插件会让人以为插件都没了。
         if (snapshot.error === undefined || snapshot.error === '') {
           state.setSnapshot(snapshot)
         } else {
@@ -287,16 +160,13 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         if (!state.config.autoUpdate) return
         for (const item of snapshot.items) {
           if (item.target === null) continue
-          const last = lastAttemptAt(state.history, item.name, item.target)
+          const last = historyRepo.lastAttemptAt(item.name, item.target)
           if (last !== null && Date.now() - last < AUTO_RETRY_COOLDOWN_MS) continue
           try {
             const result = await runUpdate(item.name, 'auto')
-            if (result.needsRestart === true && state.config.allowRestart) {
-              void resumeLastRestart(false).catch((error: unknown) => { logError('restart-trigger', error) })
-            }
+            coordinator.onUpdateResult(result)
             if (result.halted === true) break
           } catch (error) {
-            // 单个插件失败不影响后续插件。
             logError(`自动更新 ${item.name}`, error)
           }
         }
@@ -323,15 +193,14 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     }
     rescheduleTick = scheduleNext
 
-    // 启动按顺序执行：先读回历史 → 清理超期 → 等宿主就绪 → 跑第一轮巡查 → 启动周期定时器。
     void (async () => {
       try {
-        state.setHistory(await adapters.history.load())
+        state.setHistory(await historyRepo.load())
+        await markEffectiveNow()
       } catch (error) {
         logError('load-history', error)
       }
       await pruneIfDue()
-
       await adapters.market.waitReady()
       await tick()
       scheduleNext()
@@ -340,10 +209,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       scheduleNext()
     })
 
-    // 排队项不会主动通知我们：有登记时每分钟看一眼，装完立刻落历史、放行后续更新。
-    const pendingTimer = setInterval(() => {
-      void settlePending()
-    }, 60_000)
+    const pendingTimer = setInterval(() => { void coordinator.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null
