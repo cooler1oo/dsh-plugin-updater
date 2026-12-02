@@ -83,7 +83,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     installedVersions: () => adapters.market.installedVersions(),
     runUpdate,
     history: () => state.history,
-    bootStartedAt,
+    bootStartedAt: () => bootStartedAt,
     waitReady: () => adapters.market.waitReady(),
     log: logInfo,
   })

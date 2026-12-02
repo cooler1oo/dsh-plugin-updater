@@ -43,7 +43,7 @@ function makeEnv(overrides = {}) {
     installedVersions: async () => overrides.installed ?? { pkg: '2.0.0' },
     runUpdate: async (name, trigger) => { seen.push('runUpdate:' + name + ':' + trigger); return { ok: true, message: 'done' } },
     history: () => overrides.history ?? [],
-    bootStartedAt: overrides.bootAt ?? BOOT,
+    bootStartedAt: () => overrides.bootAt ?? BOOT,
     waitReady: async () => { seen.push('waitReady'); return true },
     log: (message) => seen.push('log:' + message),
     // 测试里用不到快照内容，只需引用一次避免 lint 抱怨。

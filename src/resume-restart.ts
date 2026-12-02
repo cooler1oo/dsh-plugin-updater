@@ -36,7 +36,7 @@ export interface RestartResumeDeps {
   /** 历史记录（用来认领旧版本留下的、没人推的「重启后生效」）。 */
   history: () => HistoryEntry[]
   /** 本次宿主进程启动时间（ISO）。 */
-  bootStartedAt: string
+  bootStartedAt: () => string
   /** 等宿主 Web 服务就绪。 */
   waitReady: () => Promise<boolean>
   /** 日志出口。 */
@@ -54,7 +54,7 @@ export function createRestartResume(deps: RestartResumeDeps): (waitForReady?: bo
   const claimed = new Set<string>()
   const claimOrphan = async (): Promise<void> => {
     if ((await deps.store.load()) !== null) return
-    const claim = claimRestartPending(deps.history(), deps.bootStartedAt)
+    const claim = claimRestartPending(deps.history(), deps.bootStartedAt())
     if (claim === null) return
     const key = `${claim.name}@${claim.target}`
     if (claimed.has(key)) return
