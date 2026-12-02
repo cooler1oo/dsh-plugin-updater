@@ -38,10 +38,8 @@ export interface DeferredCoordinator {
   settleDrain(): Promise<boolean>
   /** 推进跨重启链路（内置防重入与孤儿记录认领）。 */
   advanceRestart(waitForReady?: boolean): Promise<void>
-  /** 更新完成后统一判断是否触发重启推进。 */
-  onUpdateResult(result: { needsRestart?: boolean }): void
-  /** 当前是否有重启待办；有则自动更新必须让路，否则待办没执行时会把别的插件也装一遍。 */
-  restartPending(): Promise<{ packageName: string; target: string } | null>
+  /** 当前是否有重启待办；调度器据此判断「这批装完了要不要重启」。 */
+  restartPending(): Promise<{ packageName: string; target: string; phase: string } | null>
 }
 
 /**
@@ -158,11 +156,6 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     },
     settleDrain,
     advanceRestart,
-    onUpdateResult(result) {
-      if (result.needsRestart === true && state.config.allowRestart) {
-        void advanceRestart(false).catch((error: unknown) => { reportError('restart-trigger', error) })
-      }
-    },
     restartPending() {
       return stores.restart.load()
     },

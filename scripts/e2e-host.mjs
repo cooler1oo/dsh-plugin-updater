@@ -1,11 +1,8 @@
 /**
- * 浏览器与自动化端到端测试用的假宿主。
+ * 浏览器与自动化端到端测试用的假宿主（批量更新场景）。
  *
- * 走的是真实深化后的深模块代码：
- * mountRoutes → createRunUpdate → createDeferredCoordinator → createHistoryRepository → createRollbackController。
- * 只把外部世界换成假实现：市场、直装、profile 文件以及"停进程/拉进程"（不真杀 DSH）。
- *
- * 用法：node scripts/e2e-host.mjs（打印端口后常驻）
+ * 三个插件同时可更新：一次「全部更新」应该把它们全部装完，中途不重启，
+ * 装完后只重启一次；更新进行中触发的检查不能催重启。
  */
 import { createServer } from 'node:http'
 import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
@@ -34,22 +31,24 @@ const harnessBundle = existsSync(harnessEntry)
     })
   : null
 
-// ---- 假世界 ----
+// ---- 假世界：三个可更新插件 ----
+const NAMES = ['pkg-a', 'pkg-b', 'pkg-c']
 const events = []
 let sessions = false
 let boot = 'boot-A'
 let bootStartedAt = new Date(Date.now() - 60_000).toISOString()
 
-const installed = { pkg: '1.0.0' }
+const installed = Object.fromEntries(NAMES.map((name) => [name, '1.0.0']))
 const configStore = new ConfigStore()
 const state = new UpdaterState(configStore.load({
   autoUpdate: false, preferDirect: true, allowRestart: true,
 }))
-const snapshot = () => ({
-  checkedAt: new Date().toISOString(),
-  total: 1,
-  items: installed.pkg === '2.0.0' ? [] : [{ name: 'pkg', source: 'npm', installed: installed.pkg, target: '2.0.0', held: false, heldUntil: null }],
-})
+const snapshot = () => {
+  const items = NAMES
+    .filter((name) => installed[name] !== '2.0.0')
+    .map((name) => ({ name, source: 'npm', installed: installed[name], target: '2.0.0', held: false, heldUntil: null }))
+  return { checkedAt: new Date().toISOString(), total: items.length, items }
+}
 state.setSnapshot(snapshot())
 
 const market = {
@@ -62,13 +61,19 @@ const market = {
   isBroken: async () => false,
 }
 const pnpm = {
-  install: async (name, target) => { installed[name] = target; return { ok: true, detail: 'e2e 直装成功' } },
+  // 放慢安装，模拟真实下载：一次「全部更新」约 3 × 400ms。
+  install: async (name, target) => {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    installed[name] = target
+    events.push('install:' + name)
+    return { ok: true, detail: 'e2e 直装成功' }
+  },
   reinstall: async (name, target) => { installed[name] = target; return { ok: true, detail: 'e2e 重装成功' } },
 }
 const profileFile = {
   workspaceFile: () => null,
   profileDirs: () => [],
-  readBundles: () => ['pkg'],
+  readBundles: () => [...NAMES],
   readDependency: (name) => installed[name] ?? null,
   hasPackage: (name) => name in installed,
   restoreBundles: () => false,
@@ -77,7 +82,7 @@ const profileFile = {
   hostActions: () => ({
     currentBoot: async () => boot,
     hasActiveSessions: async () => sessions,
-    runUpdate: async (name, target) => { events.push('machine-update:' + name + '@' + target); return { ok: true } },
+    runUpdate: async (name) => { events.push('machine-update:' + name); return { ok: true } },
     enablePlugin: async (name) => { events.push('enable:' + name); return { ok: true } },
     stopHost: async () => { events.push('stop') },
     relaunchHost: async () => {
@@ -114,6 +119,24 @@ const rollback = createRollbackController({
   onHistoryChange: (entries) => { state.setHistory(entries) },
 })
 
+// 与 src/index.ts 相同的批量语义：整批装完、且没有可更新项时才重启一次。
+let batchRunning = false
+const COOLDOWN = 30 * 60_000
+const maybeRestartAfterBatch = async () => {
+  if (batchRunning) return
+  const pending = await restartStore.load()
+  if (pending === null) return
+  if (!state.config.allowRestart) return
+  const blocking = state.snapshot.items.some((item) => {
+    if (item.target === null) return false
+    const last = historyRepo.lastAttemptAt(item.name, item.target)
+    return last === null || Date.now() - last >= COOLDOWN
+  })
+  if (blocking) return
+  if (pending.phase === 'pending') events.push('restart-trigger')
+  await coordinator.advanceRestart(false)
+}
+
 // ---- 宿主 Web 服务 ----
 const routes = new Map()
 const webServer = {
@@ -131,18 +154,24 @@ function mountAll() {
     refresh: async () => { state.setSnapshot(await market.detect()); return state.snapshot },
     update: async (name) => {
       const result = await runUpdate(name)
-      coordinator.onUpdateResult(result)
+      void maybeRestartAfterBatch()
       return result
     },
     updateAll: async () => {
       let done = 0
-      for (const item of [...state.snapshot.items]) {
-        const result = await runUpdate(item.name)
-        coordinator.onUpdateResult(result)
-        if (result.halted === true) return { ok: done > 0, done, message: result.message }
-        if (result.ok) done += 1
+      let halted
+      batchRunning = true
+      try {
+        for (const item of [...state.snapshot.items]) {
+          const result = await runUpdate(item.name)
+          if (result.ok) done += 1
+          if (result.halted === true) { halted = result.message; break }
+        }
+      } finally {
+        batchRunning = false
       }
-      return { ok: true, done }
+      await maybeRestartAfterBatch()
+      return halted === undefined ? { ok: true, done } : { ok: done > 0, done, message: halted }
     },
     rollback: (name, version) => rollback.rollbackManual(name, version),
     rollbackVersions: (name) => rollback.options(name),
@@ -202,12 +231,10 @@ const server = createServer((req, res) => {
       return
     }
     if (url.pathname === '/e2e/tick') {
-      await coordinator.advanceRestart(false)
-      if (await historyRepo.markEffective(bootStartedAt)) {
-        state.setHistory(historyRepo.entries)
-      }
+      if (await historyRepo.markEffective(bootStartedAt)) state.setHistory(historyRepo.entries)
+      await maybeRestartAfterBatch()
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ events, store: await restartStore.load() }))
+      res.end(JSON.stringify({ events, store: await restartStore.load(), snapshot: state.snapshot }))
       return
     }
     const handler = routes.get(url.pathname)

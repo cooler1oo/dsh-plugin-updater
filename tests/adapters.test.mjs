@@ -118,7 +118,7 @@ test('市场失败时 pnpm 直装兜底，历史记为成功', async () => {
   })
   const result = await runUpdate('dsh-pet')
   assert.equal(result.ok, true)
-  assert.match(result.message, /pnpm/)
+  assert.match(result.message, /本批全部更新完成后统一重启/)
   assert.deepEqual(calls.pnpm, [['dsh-pet', '1.1.0']])
   assert.equal(historyEntries[0].result, 'succeeded')
   assert.match(historyEntries[0].note, /pnpm/)
@@ -421,7 +421,7 @@ test('适配器桩测：history.append 收到已分类的完整记录', async ()
   assert.equal(typeof entry.durationMs, 'number')
 })
 
-test('重启队列已有别的待办：本次不排队，消息与历史写清', async () => {
+test('一批更新里已有别的重启待办：本插件照样装完，提示等整批结束后统一重启', async () => {
   const { runUpdate, calls, historyEntries } = setup({
     market: { update: async () => outcome('failed', { failure: { code: 'bundle-in-use', message: '插件正在使用' } }) },
     restartRegister: async (name, target) => {
@@ -430,10 +430,10 @@ test('重启队列已有别的待办：本次不排队，消息与历史写清',
     },
   })
   const result = await runUpdate('dsh-pet')
-  assert.equal(result.ok, false)
-  assert.equal(calls.scheduled.length, 1)
-  assert.match(result.message, /已有待办 other-plugin@2\.0\.0，本次未排队/)
-  assert.equal(historyEntries[0].note, result.message)
+  assert.equal(result.ok, false, '市场说文件被占用，这次没装成')
+  assert.equal(result.halted, true, '先停下本轮，重启后由重启链路续做')
+  assert.equal(calls.scheduled.length, 1, '照样登记（已有待办时由存储返回第一条）')
+  assert.match(result.message, /需要重启 DSH/) 
 })
 
 
