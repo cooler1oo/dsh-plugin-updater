@@ -306,16 +306,19 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         },
         logs: async () => readLogTail(200),
         models: async () => await listModelProviders(findLlmService(ctx)),
-        probeLlm: async () => {
-          if (state.config.broadcastProvider === 'custom') {
+        probeLlm: async (override) => {
+          const configured = override?.provider === undefined && state.config.broadcastProvider === 'custom'
+          if (configured) {
             return { ok: false, error: '自定义接口不走宿主的试调通道，请直接生成一次播报验证', chunks: [] }
           }
           const service = findLlmService(ctx)
           if (service === null) return { ok: false, error: '没有找到 DSH 的模型服务', chunks: [] }
           return await probeLlm(service, {
-            provider: state.config.broadcastProvider,
-            model: state.config.broadcastModel,
-            reasoningEffort: state.config.broadcastReasoningEffort,
+            provider: override?.provider ?? state.config.broadcastProvider,
+            model: override?.model ?? state.config.broadcastModel,
+            reasoningEffort: override?.omitReasoning === true
+              ? undefined
+              : override?.reasoningEffort ?? state.config.broadcastReasoningEffort,
           })
         },
         generateBroadcast: async (date) => await generateForDate(date ?? daily.today()),

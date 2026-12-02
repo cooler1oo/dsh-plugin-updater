@@ -44,6 +44,21 @@ function chunkText(chunk: unknown): string {
   return ''
 }
 
+/** 把终止块的原因说清楚：宿主的 reason 是对象（{kind, failure}），不是字符串。 */
+export function describeFinish(chunk: unknown): string {
+  const reason = (chunk as { reason?: unknown } | null)?.reason
+  if (reason === null || reason === undefined) return '无'
+  if (typeof reason === 'string') return reason
+  const record = reason as { kind?: unknown; failure?: { message?: unknown; code?: unknown } }
+  const kind = typeof record.kind === 'string' ? record.kind : '未知'
+  const failure = record.failure
+  if (failure === undefined || failure === null || typeof failure !== 'object') return kind
+  const message = typeof failure.message === 'string' ? failure.message : ''
+  const code = typeof failure.code === 'string' && failure.code !== '' ? `code=${failure.code}` : ''
+  const detail = [message, code].filter(item => item !== '').join('，')
+  return detail === '' ? kind : `${kind}：${detail}`
+}
+
 /** 安全读取一个属性：宿主 getter 抛错时返回 undefined。 */
 function safeGet(owner: unknown, key: string): unknown {
   if (owner === null || owner === undefined) return undefined
@@ -83,10 +98,7 @@ export function createLlmClient(
       })) {
         received += 1
         options.trace?.(chunk)
-        if ((chunk as { type?: unknown } | null)?.type === 'finish') {
-          const reason = (chunk as { reason?: unknown }).reason
-          finish = typeof reason === 'string' ? reason : ''
-        }
+        if ((chunk as { type?: unknown } | null)?.type === 'finish') finish = describeFinish(chunk)
         parts.push(chunkText(chunk))
       }
       const body = parts.join('')
@@ -106,8 +118,8 @@ export interface LlmProbeResult {
   text?: string
   /** 失败原因。 */
   error?: string
-  /** 收到的每个流块的类型与文本长度；用来判断适配器到底回了什么。 */
-  chunks: Array<{ type: string; length: number }>
+  /** 收到的每个流块的类型、文本长度与终止块的失败原因。 */
+  chunks: Array<{ type: string; length: number; reason?: string }>
 }
 
 /**
@@ -127,14 +139,16 @@ export async function probeLlm(
   prompt = '只回复两个字：可用',
   timeoutMs = 30_000,
 ): Promise<LlmProbeResult> {
-  const chunks: Array<{ type: string; length: number }> = []
+  const chunks: Array<{ type: string; length: number; reason?: string }> = []
   const client = createLlmClient(service, {
     ...options,
     trace: (chunk) => {
       const type = typeof (chunk as { type?: unknown } | null)?.type === 'string'
         ? String((chunk as { type: string }).type)
         : typeof chunk
-      chunks.push({ type, length: chunkText(chunk).length })
+      chunks.push(type === 'finish'
+        ? { type, length: chunkText(chunk).length, reason: describeFinish(chunk) }
+        : { type, length: chunkText(chunk).length })
     },
   })
   let timer: ReturnType<typeof setTimeout> | undefined

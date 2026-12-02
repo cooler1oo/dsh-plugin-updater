@@ -44,6 +44,15 @@ record('试调模型', probe.ok === true,
     ? `回复「${String(probe.text ?? '').slice(0, 40)}」，流块 ${(probe.chunks ?? []).map(c => c.type).join(', ') || '无'}`
     : `${probe.error}`)
 
+// 主通道失败时换两种参数再试：能一次分辨「思考强度不被模型接受」还是「模型/通道不可用」。
+if (probe.ok !== true) {
+  for (const [label, query] of [['不带思考强度', '?noreasoning=1'], ['换默认模型', '?model=deepseek-v4.1-flash&noreasoning=1']]) {
+    const variant = await call('/llm-probe' + query)
+    record(`试调·${label}`, variant.ok === true,
+      variant.ok === true ? `回复「${String(variant.text ?? '').slice(0, 30)}」` : String(variant.error))
+  }
+}
+
 const pendingFile = join(dataDir, 'broadcasts', '_pending.json')
 const pendingDates = existsSync(pendingFile)
   ? (JSON.parse(readFileSync(pendingFile, 'utf8')) ?? []).map(item => item.date)
