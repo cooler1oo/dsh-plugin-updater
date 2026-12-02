@@ -16,14 +16,14 @@ export interface ReleaseNote {
   body: string
 }
 
-/** 一次查询的结果（保持既有响应契约，commits 恒为空数组）。 */
+/** 一次查询的结果：releases 为主数据，commits 仅作向后兼容的可选空字段。 */
 export interface ChangelogResult {
   /** 说明来源：releases 表示版本发布说明，none 表示没有。 */
-  kind: string
+  kind: 'releases' | 'none'
+  /** 发布说明列表；仅 kind 为 releases 时非空。 */
+  releases: ReleaseNote[]
   /** 保留兼容字段，恒为空数组。 */
-  commits: Array<{ sha: string; message: string; date: string }>
-  /** 发布说明；仅 kind 为 releases 时非空。 */
-  releases?: ReleaseNote[]
+  commits?: Array<{ sha: string; message: string; date: string }>
 }
 
 /** 注入点：把网络访问换掉，测试不必真的连 npm 源与 GitHub。 */

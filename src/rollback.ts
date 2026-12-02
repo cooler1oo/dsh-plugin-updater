@@ -6,7 +6,9 @@
  */
 import type { Failure } from './updater.ts'
 import type { HistoryEntry, HistoryRepository } from './history.ts'
+import { RESTART_NOTE } from './history.ts'
 import type { MarketAdapter, PnpmAdapter } from './adapters.ts'
+import type { DeferredQueue } from './deferred.ts'
 
 /** 默认的回退窗口（天）。 */
 export const ROLLBACK_WINDOW_DAYS = 7
@@ -49,8 +51,10 @@ export interface RollbackDeps {
   market: Pick<MarketAdapter, 'rollback' | 'isBroken'>
   pnpm: Pick<PnpmAdapter, 'install'>
   history: Pick<HistoryRepository, 'entries' | 'markRolledBack' | 'append'>
-  /** 历史变更后的可选同步回调（用于兼容仍持有快照镜像的调用方）。 */
-  onHistoryChange?: (entries: HistoryEntry[]) => void
+  /** 延迟队列（可选）：直装回退成功时登记 manual 模式重启待办，挂出顶部一键重启卡片。 */
+  deferred?: Pick<DeferredQueue, 'register'>
+  /** 可选时钟注入（默认系统当前时间），便于按 7 天窗口稳定单测。 */
+  now?: () => Date
 }
 
 /** 统一回退控制器接口。 */
@@ -75,6 +79,59 @@ function timeOf(iso: string): number {
   return Number.isFinite(at) ? at : -Infinity
 }
 
+/** 判断是否为回退操作自身产生的记录（含直装回退与重启改口后的回退记录）。 */
+function isRollbackRecord(entry: HistoryEntry): boolean {
+  return typeof entry.note === 'string' && entry.note.startsWith('回退')
+}
+
+/**
+ * 统一筛选某插件满足 7 天回退规则的成功记录：
+ * 按 finishedAt 显式倒序 + 排除回退记录与已回退记录 + 7 天窗口（无近期记录时保留最近一次）。
+ */
+function eligibleRollbackRecords(
+  entries: HistoryEntry[],
+  name: string,
+  now: Date,
+  days = ROLLBACK_WINDOW_DAYS,
+): HistoryEntry[] {
+  const candidates = entries
+    .filter(entry =>
+      entry.name === name
+      && entry.result === 'succeeded'
+      && entry.to !== ''
+      && !isRollbackRecord(entry)
+      && entry.rolledBackAt === undefined,
+    )
+    .sort((a, b) => timeOf(b.finishedAt) - timeOf(a.finishedAt))
+
+  const cutoff = now.getTime() - days * DAY_MS
+  const recent = candidates.filter(entry => timeOf(entry.finishedAt) >= cutoff)
+  // 7 天内没有成功记录时保留最近一次，保证至少有一个入口。
+  return recent.length > 0 ? recent : candidates.slice(0, 1)
+}
+
+/**
+ * 判断某条成功记录是否允许显示回退入口（与 rollbackOptions / rollbackManual 共用同一套判定）。
+ */
+export function canRollbackEntry(
+  entries: HistoryEntry[],
+  entry: HistoryEntry,
+  now: Date = new Date(),
+  days = ROLLBACK_WINDOW_DAYS,
+): boolean {
+  if (entry.result !== 'succeeded' || entry.to === '' || entry.rolledBackAt !== undefined || isRollbackRecord(entry)) {
+    return false
+  }
+  const eligible = eligibleRollbackRecords(entries, entry.name, now, days)
+  return eligible.some(candidate =>
+    candidate === entry
+    || (candidate.name === entry.name
+      && candidate.finishedAt === entry.finishedAt
+      && candidate.from === entry.from
+      && candidate.to === entry.to),
+  )
+}
+
 /**
  * 列出某插件的可回退版本（ADR-0003）。
  */
@@ -84,14 +141,7 @@ export function rollbackOptions(
   now: Date,
   days = ROLLBACK_WINDOW_DAYS,
 ): RollbackOption[] {
-  const candidates = entries
-    .filter(entry => entry.name === name && entry.result === 'succeeded' && entry.to !== '' && entry.note !== '回退' && entry.rolledBackAt === undefined)
-    .sort((a, b) => timeOf(b.finishedAt) - timeOf(a.finishedAt))
-
-  const cutoff = now.getTime() - days * DAY_MS
-  const recent = candidates.filter(entry => timeOf(entry.finishedAt) >= cutoff)
-  // 7 天内没有成功记录时保留最近一次，保证至少有一个入口。
-  const picked = recent.length > 0 ? recent : candidates.slice(0, 1)
+  const picked = eligibleRollbackRecords(entries, name, now, days)
 
   const seen = new Set<string>()
   const options: RollbackOption[] = []
@@ -124,21 +174,21 @@ export async function executeRollbackChannel(
   name: string,
   fromVersion: string,
   operationId?: string,
-): Promise<{ ok: boolean; message?: string }> {
+): Promise<{ ok: boolean; via?: 'market' | 'direct'; message?: string }> {
   if (operationId !== undefined) {
     const viaMarket = await deps.market.rollback(operationId)
-    if (viaMarket.ok) return viaMarket
+    if (viaMarket.ok) return { ...viaMarket, ok: true, via: 'market' }
     if (fromVersion !== '') {
       const direct = await deps.pnpm.install(name, fromVersion)
       return direct.ok
-        ? { ok: true }
+        ? { ok: true, via: 'direct' }
         : { ok: false, message: `${viaMarket.message ?? '市场回退失败'}；直装也失败：${direct.detail}` }
     }
     return viaMarket
   }
   if (fromVersion !== '') {
     const direct = await deps.pnpm.install(name, fromVersion)
-    return direct.ok ? { ok: true } : { ok: false, message: direct.detail }
+    return direct.ok ? { ok: true, via: 'direct' } : { ok: false, message: direct.detail }
   }
   return { ok: false, message: '没有可供回退的恢复点' }
 }
@@ -181,18 +231,17 @@ export async function maybeRollbackAfterUpdate(
  * 构造统一回退控制器，同时服务于手动回退路由与更新编排中的异常自动回退。
  */
 export function createRollbackController(deps: RollbackDeps): RollbackController {
+  const nowOf = deps.now ?? (() => new Date())
   return {
-    options(name: string, now: Date = new Date()): RollbackOption[] {
+    options(name: string, now: Date = nowOf()): RollbackOption[] {
       return rollbackOptions(deps.history.entries, name, now)
     },
 
     async rollbackManual(name: string, version?: string): Promise<{ ok: boolean; message?: string }> {
-      const succeeded = deps.history.entries.filter(
-        h => h.name === name && h.result === 'succeeded' && h.to !== '' && h.note !== '回退' && h.rolledBackAt === undefined,
-      )
-      const latest = succeeded[0]
+      const eligible = eligibleRollbackRecords(deps.history.entries, name, nowOf())
+      const latest = eligible[0]
       const isLatest = version === undefined || version === '' || version === latest?.from
-      const targetRecord = isLatest ? latest : succeeded.find(h => h.from === version)
+      const targetRecord = isLatest ? latest : eligible.find(h => h.from === version)
       if (targetRecord === undefined) {
         return {
           ok: false,
@@ -203,15 +252,28 @@ export function createRollbackController(deps: RollbackDeps): RollbackController
       const done = await executeRollbackChannel(deps, name, targetRecord.from, targetRecord.operationId)
       if (!done.ok) return done
 
+      const viaDirect = done.via === 'direct'
       const to = targetRecord.from
       const finishedAt = new Date().toISOString()
       await deps.history.markRolledBack(targetRecord, to, finishedAt)
-      const entry: HistoryEntry = {
-        name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded', note: '回退',
-        trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
+      const entry: HistoryEntry = viaDirect
+        ? {
+            name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
+            note: `回退，${RESTART_NOTE}`,
+            trigger: 'manual', finishedAt, status: 'restart-required', needsRestart: true, installedVersion: to,
+          }
+        : {
+            name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
+            note: '回退',
+            trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
+          }
+      await deps.history.append(entry)
+      if (viaDirect && deps.deferred !== undefined) {
+        await deps.deferred.register({ name, target: to, source: 'restart', mode: 'manual' })
       }
-      const next = await deps.history.append(entry)
-      deps.onHistoryChange?.(next)
+      if (viaDirect) {
+        return { ok: true, message: to === '' ? `已回退，${RESTART_NOTE}` : `已回退到 ${to}，${RESTART_NOTE}` }
+      }
       return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
     },
 

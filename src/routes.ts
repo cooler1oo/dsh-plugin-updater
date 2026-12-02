@@ -52,8 +52,8 @@ export interface RouteDeps {
   rollback: (name: string, version?: string) => Promise<{ ok: boolean; message?: string }>
   /** 列出某插件的可回退版本。 */
   rollbackVersions: (name: string) => RollbackOption[]
-  /** 取某插件某版本的更新说明。 */
-  changelog: (name: string, target?: string) => Promise<ChangelogResult>
+  /** 取某插件 (from, to] 升级区间的更新说明。 */
+  changelog: (name: string, target?: string, from?: string) => Promise<ChangelogResult>
   /** 读取历史。 */
   history: () => Promise<HistoryEntry[]>
   /** 本次宿主进程启动时间（ISO）；用来判断「重启后生效」的提示该不该改口。 */
@@ -64,6 +64,10 @@ export interface RouteDeps {
   logs: () => Promise<string[]>
   /** 更新配置；取值规则由配置 store 统一校验。 */
   setConfig: (patch: unknown) => void
+  /** 一键立即重启（或重试失败的重启待办）；可选以兼容旧调用方。 */
+  restartNow?: () => Promise<{ ok: boolean; message?: string }>
+  /** 忽略当前待重启或失败的重启待办；可选以兼容旧调用方。 */
+  dismissRestart?: () => Promise<{ ok: boolean; message?: string }>
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -157,7 +161,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   get('status', async () => ({
     snapshot: state.snapshot,
     config: state.config,
-    history: markEffective(state.history, deps.bootStartedAt),
+    history: markEffective(await deps.history(), deps.bootStartedAt),
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
     build: BUILD_STAMP,
@@ -178,12 +182,16 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   get('rollback-versions', query => ({ options: deps.rollbackVersions(query.get('name') ?? '') }))
   get('changelog', async query => {
     const name = query.get('name') ?? ''
-    if (name === '') return { kind: 'none', commits: [] }
+    if (name === '') return { kind: 'none', commits: [], releases: [] }
+    const rawTarget = query.get('target')
+    const rawFrom = query.get('from')
+    const target = rawTarget !== null && rawTarget !== '' ? rawTarget : undefined
+    const from = rawFrom !== null && rawFrom !== '' ? rawFrom : undefined
     try {
       // 原样返回客户端结果，这里不再截断；拿不到时给空列表。
-      return await deps.changelog(name, query.get('target') ?? undefined)
+      return await deps.changelog(name, target, from)
     } catch {
-      return { kind: 'none', commits: [] }
+      return { kind: 'none', commits: [], releases: [] }
     }
   })
   get('history', async () => ({ entries: markEffective(await deps.history(), deps.bootStartedAt) }))
@@ -191,6 +199,14 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   post('config', async body => {
     deps.setConfig(body)
     return { ok: true, config: state.config }
+  })
+  post('restart', async () => {
+    if (deps.restartNow === undefined) return { ok: false, message: '当前环境不支持一键重启' }
+    return await deps.restartNow()
+  })
+  post('restart-dismiss', async () => {
+    if (deps.dismissRestart === undefined) return { ok: false, message: '当前环境不支持忽略重启待办' }
+    return await deps.dismissRestart()
   })
 
   return () => { for (const dispose of disposers) dispose() }
