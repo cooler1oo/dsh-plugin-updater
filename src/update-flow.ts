@@ -55,7 +55,7 @@ export type RunUpdate = (name: string, trigger?: Trigger) => Promise<RunOutcome>
 /**
  * 把一次市场结果固定成对外结论。
  *
- * 控制台历史、播报与返回值都从这里取字段，名字只有这一处定义。
+ * 控制台历史与返回值都从这里取字段，名字只有这一处定义。
  * @param outcome - 编排得到的最终结果。
  * @param trigger - 谁触发的。
  * @param durationMs - 本次编排耗时；排队收尾这类跨进程场景没有。
@@ -82,7 +82,7 @@ type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
 /**
  * 排队收尾：把一次延迟更新的判定写成历史。
  *
- * 与 run 共用 toHistoryEntry，控制台与播报读到的是同一种记录。
+ * 与 run 共用 toHistoryEntry，控制台读到的记录与返回值是同一种。
  * @param deps - 只要历史适配器。
  * @param pending - 落盘的排队登记事实。
  * @param decision - verdict 给出的判定（继续/等待由调用方先挡掉）。

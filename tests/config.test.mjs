@@ -38,12 +38,6 @@ test('默认配置与约定一致', () => {
     allowRestart: true,
     restartWhenIdleOnly: true,
     hideWindowOnRestart: true,
-    broadcastTime: '23:10',
-    broadcastProvider: '',
-    broadcastModel: '',
-    broadcastCustomBaseUrl: '',
-    broadcastCustomApiKey: '',
-    broadcastReasoningEffort: 'low',
     autoRollback: true,
     notifyMode: 'banner',
     historyRetentionDays: 14,
@@ -62,7 +56,7 @@ test('normalizeConfig 接受非对象输入', () => {
 test('normalizeConfig 拒绝非法类型，逐项落回默认值', () => {
   const config = normalizeConfig({
     autoUpdate: 'yes', checkIntervalSeconds: 'abc', activeWindow: 5,
-    broadcastModel: null, notifyMode: 'loud',
+    notifyMode: 'loud',
   })
   assert.deepEqual(config, DEFAULT_CONFIG)
 })

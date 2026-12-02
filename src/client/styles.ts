@@ -51,16 +51,6 @@ const CSS = `
   border-radius:50%; background:#5d7396; transition:all .25s; }
 .upd-sw.on { background:rgba(255,61,110,.7); }
 .upd-sw.on::after { left:19px; background:#fff; }
-.upd-news { background:linear-gradient(180deg,#0c1a2d,#091425); border:1px solid #1b3050;
-  border-radius:11px; padding:20px 24px; line-height:1.7; }
-.upd-news h1 { font-size:17px; margin:0 0 6px; }
-.upd-news h2 { font-size:15.5px; margin:20px 0 8px; padding-bottom:5px; border-bottom:1px solid #1b3050; }
-.upd-news h3 { font-size:13px; color:#ff7a9c; margin:16px 0 6px; }
-.upd-news h4 { font-size:12.5px; margin:14px 0 4px; font-family:ui-monospace,Consolas,monospace; }
-.upd-news p,.upd-news li { color:#94a7c4; font-size:12.5px; margin:6px 0; }
-.upd-news b { color:#e8eef8; }
-.upd-news code { background:rgba(91,155,240,.1); color:#5b9bf0; padding:1px 4px; border-radius:3px; font-size:11.5px; }
-.upd-news ul { padding-left:18px; margin:6px 0; }
 .upd-notice { margin-bottom:12px; padding:9px 12px; border-radius:8px; font-size:12px;
   background:rgba(52,211,153,.1); border:1px solid rgba(52,211,153,.3); color:#34d399; }
 .upd-notice.err { background:rgba(255,61,110,.1); border-color:rgba(255,61,110,.3); color:#ff7a9c; }

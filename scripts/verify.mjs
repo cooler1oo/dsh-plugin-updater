@@ -1,5 +1,5 @@
 /**
- * 功能验证：对真实 DSH 跑检测，在临时副本上演练豁免合并，验证播报命名。
+ * 功能验证：对真实 DSH 跑检测，在临时副本上演练豁免合并。
  * 不触发任何真实更新，也不改真实配置。
  */
 import { readFileSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
@@ -10,7 +10,6 @@ const src = await import(new URL('../lib/test/detector.js', import.meta.url).hre
 const mk = await import(new URL('../lib/test/market.js', import.meta.url).href)
 const ex = await import(new URL('../lib/test/exemption.js', import.meta.url).href)
 const pf = await import(new URL('../lib/test/profile-file.js', import.meta.url).href)
-const bc = await import(new URL('../lib/test/broadcast.js', import.meta.url).href)
 
 console.log('=== 1. 真实检测 ===')
 const snapshot = await src.detect(mk.createMarketClient())
@@ -42,7 +41,3 @@ if (real === null || !existsSync(real)) {
     rmSync(work, { recursive: true, force: true })
   }
 }
-
-console.log('\n=== 3. 播报文件名 ===')
-console.log('文件名:', bc.broadcastFileName('2026年11月30日', true))
-console.log('无更新文件名:', bc.broadcastFileName('2026年11月30日', false))

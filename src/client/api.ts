@@ -1,7 +1,6 @@
 /** 前端访问 host 的 HTTP 封装。 */
 import type { HistoryEntry } from '../history.ts'
 import type { Snapshot, UpdaterConfig } from '../types.ts'
-import type { ProviderCatalog } from '../llm.ts'
 import type { RollbackOption } from '../rollback-plan.ts'
 import type { ChangelogResult } from '../changelog.ts'
 
@@ -64,34 +63,6 @@ export async function fetchChangelog(name: string, target: string): Promise<Chan
   return await request<ChangelogResult>('changelog?name=' + encodeURIComponent(name) + '&target=' + encodeURIComponent(target))
 }
 
-/** 读取某天的播报。 */
-export async function fetchBroadcast(date?: string): Promise<{ date: string; content: string } | null> {
-  const query = date === undefined ? '' : `?date=${encodeURIComponent(date)}`
-  return await request(`broadcast${query}`)
-}
-
-/** 列出所有可查看的历史播报日期（最新在前）。 */
-export async function fetchBroadcastDates(): Promise<{ dates: string[] }> {
-  return await request<{ dates: string[] }>('broadcasts')
-}
-
-/** 查询当天是否有未读播报。 */
-export async function fetchBroadcastUnread(): Promise<{ date: string | null; unread: boolean }> {
-  return await request<{ date: string | null; unread: boolean }>('broadcast-unread')
-}
-
-/** 将某天播报标记为已读。 */
-export async function markBroadcastRead(date: string): Promise<{ ok: boolean }> {
-  return await request<{ ok: boolean }>('broadcast-read', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ date }),
-  })
-}
-
-/** 读取宿主当前可用的模型提供商与模型。 */
-export async function fetchModels(): Promise<{ providers: ProviderCatalog[] }> {
-  return await request<{ providers: ProviderCatalog[] }>('models')
-}
-
 /** 读取最近的运行日志。 */
 export async function fetchLogs(): Promise<{ lines: string[] }> {
   return await request<{ lines: string[] }>('logs')
@@ -101,25 +72,5 @@ export async function fetchLogs(): Promise<{ lines: string[] }> {
 export async function patchConfig(patch: Partial<UpdaterConfig>): Promise<{ ok: boolean; config: UpdaterConfig }> {
   return await request('config', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
-  })
-}
-
-/** 试调一次模型：返回正文或失败原因，附带收到的流块类型（诊断用）。 */
-export interface LlmProbeResponse {
-  ok: boolean
-  text?: string
-  error?: string
-  chunks?: Array<{ type: string; length: number }>
-}
-
-export async function probeLlm(): Promise<LlmProbeResponse> {
-  return await request<LlmProbeResponse>('llm-probe')
-}
-
-/** 立即生成某天（缺省今天）的播报。 */
-export async function generateBroadcast(date?: string): Promise<{ ok: boolean; filename: string | null; reason?: string }> {
-  return await request('broadcast-generate', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(date === undefined ? {} : { date }),
   })
 }

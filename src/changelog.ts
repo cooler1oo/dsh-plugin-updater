@@ -1,7 +1,7 @@
 /**
  * 更新说明（changelog）获取。
  *
- * 播报要写出"具体改了什么"，光有版本号是写不出来的——模型只能编造。
+ * 更新说明要写出"具体改了什么"，光有版本号是写不出来的。
  *
  * 首选来源：插件自己 GitHub 仓库的发布说明（releases.atom）。
  * 原因：DSH 市场的 `/dsh-market/changelog` 接口实测返回的是市场自己的仓库提交
@@ -11,7 +11,7 @@
  * 按 tag（如 v1.5.1）给出发布说明，能精确对上"这次升到了哪个版本"。
  * 仓库地址来自 npm 元数据：repository.url → homepage → bugs.url。
  *
- * 两条路都拿不到时返回 none，播报只写版本变化，绝不虚构改动。
+ * 两条路都拿不到时返回 none，界面只显示版本变化，绝不虚构改动。
  */
 import { readRegistry } from './pnpm-update.ts'
 
@@ -268,7 +268,7 @@ export function createChangelogClient(
           }
         }
       } catch {
-        // 网络或解析失败：当作没有说明，播报里写明"未获取到"。
+        // 网络或解析失败：当作没有说明，界面显示"未获取到"。
       }
       return emptyResult()
     },

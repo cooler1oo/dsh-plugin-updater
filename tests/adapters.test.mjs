@@ -293,7 +293,7 @@ test('成功：outcome 带状态、已装版本、耗时与触发来源', async 
   assert.equal(result.installedVersion, '1.1.0')
   assert.equal(typeof result.durationMs, 'number')
   assert.equal(result.trigger, 'restart-resume')
-  // 控制台历史与播报读同一条记录：字段名与值完全一致。
+  // 控制台历史与返回值读同一条记录：字段名与值完全一致。
   assert.equal(historyEntries[0].status, result.status)
   assert.equal(historyEntries[0].installedVersion, result.installedVersion)
   assert.equal(historyEntries[0].durationMs, result.durationMs)

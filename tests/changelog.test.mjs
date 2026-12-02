@@ -1,8 +1,7 @@
-/** changelog 解析与提示词拼装的测试。 */
+/** changelog 解析的测试。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseChangelog, describeChangelog } from '../lib/test/changelog.js'
-import { buildPrompt } from '../lib/test/broadcast.js'
 
 test('解析真实形状的响应', () => {
   const result = parseChangelog({
@@ -41,29 +40,4 @@ test('describeChangelog 把说明压成每行一条', () => {
   const lines = describeChangelog({ kind: 'commits', commits: [{ sha: 'abc12345', message: 'fix: x', date: '' }] })
   assert.deepEqual(lines, ['fix: x (abc12345)'])
   assert.deepEqual(describeChangelog({ kind: 'none', commits: [] }), [])
-})
-
-test('提示词带入真实提交说明，并要求不许编造', () => {
-  const prompt = buildPrompt({
-    date: '2026年11月30日',
-    updates: [{ name: 'pkg', from: '1.0.0', to: '1.1.0', result: 'succeeded', finishedAt: '' }],
-    notes: { pkg: ['fix: 修复跨批次截断 (c18f6b7d)'] },
-    total: 25,
-    generatedAt: '23:10',
-    modelLabel: 'm',
-  })
-  assert.match(prompt, /修复跨批次截断/)
-  assert.match(prompt, /不许推测或编造/)
-})
-
-test('没有说明时提示词明确要求不要猜', () => {
-  const prompt = buildPrompt({
-    date: '2026年11月30日',
-    updates: [{ name: 'pkg', from: '1.0.0', to: '1.1.0', result: 'succeeded', finishedAt: '' }],
-    total: 25,
-    generatedAt: '23:10',
-    modelLabel: 'm',
-  })
-  assert.match(prompt, /没有拿到该版本的提交说明/)
-  assert.match(prompt, /未获取到具体改动说明/)
 })

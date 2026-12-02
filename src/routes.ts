@@ -5,7 +5,6 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Snapshot, UpdaterConfig } from './types.ts'
-import type { ProviderCatalog } from './llm.ts'
 import type { UpdaterState } from './state.ts'
 import type { HistoryEntry } from './history.ts'
 import { markEffective } from './history.ts'
@@ -13,7 +12,6 @@ import type { RollbackOption } from './rollback-plan.ts'
 import type { ChangelogResult } from './changelog.ts'
 import type { DeferredStore } from './deferred.ts'
 import { pendingView, restartView } from './state-file.ts'
-import { isValidBroadcastDate } from './broadcast-file.ts'
 
 /**
  * 路由前缀。
@@ -22,9 +20,6 @@ import { isValidBroadcastDate } from './broadcast-file.ts'
  * 用别的前缀注册的处理器不会出现在路由表里（实测返回 404）。
  */
 const HTTP_BASE = '/plugins/dsh-plugin-updater'
-
-/** 对外脱敏后的 API 密钥占位符：前端回传该值时表示用户未修改原密钥。 */
-export const MASKED_API_KEY = '••••••••'
 
 /**
  * 构建标记。
@@ -65,30 +60,10 @@ export interface RouteDeps {
   bootStartedAt?: string
   /** 两个待办存储：与协调器、收尾逻辑共用同一实例。 */
   stores: { pending: DeferredStore; restart: DeferredStore }
-  /** 读取某天的播报。 */
-  broadcast: (date?: string) => Promise<{ date: string; content: string } | null>
-  /** 列出可读的播报日期。 */
-  broadcastDates: () => Promise<string[]>
-  /** 检查今天是否有未读播报（可选）。 */
-  broadcastUnread?: () => Promise<{ date: string | null; unread: boolean }>
-  /** 将指定日期播报标为已读（可选）。 */
-  markBroadcastRead?: (date: string) => Promise<{ ok: boolean }>
   /** 读取最近的运行日志。 */
   logs: () => Promise<string[]>
-  /** 列出宿主当前可用的模型提供商与模型。 */
-  models: () => Promise<ProviderCatalog[]>
-  /** 用当前配置试调一次模型，返回流块摘要（诊断用）。 */
-  probeLlm?: (options?: { provider?: string; model?: string; reasoningEffort?: string; omitReasoning?: boolean }) => Promise<unknown>
-  /** 立即生成某天（缺省今天）的播报。 */
-  generateBroadcast?: (date?: string) => Promise<{ ok: boolean; filename: string | null; reason?: string }>
   /** 更新配置；取值规则由配置 store 统一校验。 */
   setConfig: (patch: unknown) => void
-}
-
-/** 对外暴露配置前脱敏自定义 API 密钥。 */
-export function sanitizeConfig(config: UpdaterConfig): UpdaterConfig {
-  if (typeof config.broadcastCustomApiKey !== 'string' || config.broadcastCustomApiKey === '') return config
-  return { ...config, broadcastCustomApiKey: MASKED_API_KEY }
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -181,7 +156,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
 
   get('status', async () => ({
     snapshot: state.snapshot,
-    config: sanitizeConfig(state.config),
+    config: state.config,
     history: markEffective(state.history, deps.bootStartedAt),
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
@@ -212,51 +187,10 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }
   })
   get('history', async () => ({ entries: markEffective(await deps.history(), deps.bootStartedAt) }))
-  get('broadcast', async query => {
-    const raw = query.get('date')
-    if (raw !== null && raw !== '' && !isValidBroadcastDate(raw)) return null
-    const date = raw === null || raw === '' ? undefined : raw
-    return await deps.broadcast(date)
-  })
-  get('broadcasts', async () => ({ dates: await deps.broadcastDates() }))
-  get('broadcast-unread', async () => {
-    if (deps.broadcastUnread === undefined) return { date: null, unread: false }
-    return await deps.broadcastUnread()
-  })
-  post('broadcast-read', async body => {
-    const date = typeof body.date === 'string' ? body.date : ''
-    if (date === '' || !isValidBroadcastDate(date)) return { ok: false }
-    if (deps.markBroadcastRead === undefined) return { ok: false }
-    return await deps.markBroadcastRead(date)
-  })
   get('logs', async () => ({ lines: await deps.logs() }))
-  get('models', async () => ({ providers: await deps.models() }))
-  get('llm-probe', async query => {
-    if (deps.probeLlm === undefined) return { ok: false, error: '没有接入模型服务', chunks: [] }
-    /** 查询参数优先，便于排查时换模型/换思考强度试同一通道。 */
-    const pick = (key: string): string | undefined => {
-      const value = query.get(key)
-      return value === null || value === '' ? undefined : value
-    }
-    return await deps.probeLlm({
-      provider: pick('provider'),
-      model: pick('model'),
-      reasoningEffort: pick('reasoningEffort'),
-      omitReasoning: query.get('noreasoning') === '1',
-    })
-  })
-  post('broadcast-generate', async body => {
-    const raw = typeof body.date === 'string' && body.date !== '' ? body.date : undefined
-    if (raw !== undefined && !isValidBroadcastDate(raw)) return { ok: false, filename: null, reason: '日期格式不对' }
-    if (deps.generateBroadcast === undefined) return { ok: false, filename: null, reason: '没有接入播报生成' }
-    return await deps.generateBroadcast(raw)
-  })
   post('config', async body => {
-    // 如果前端回传了脱敏占位符，保留原密钥而不覆盖。
-    const cleaned = { ...body }
-    if (cleaned.broadcastCustomApiKey === MASKED_API_KEY) delete cleaned.broadcastCustomApiKey
-    deps.setConfig(cleaned)
-    return { ok: true, config: sanitizeConfig(state.config) }
+    deps.setConfig(body)
+    return { ok: true, config: state.config }
   })
 
   return () => { for (const dispose of disposers) dispose() }

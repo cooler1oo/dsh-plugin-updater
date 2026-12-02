@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-updater",
   "version": "0.1.0",
-  "description": "插件更新台 —— 自动检测并更新本机 DSH 插件，并生成面向编程小白的中文更新播报。",
+  "description": "插件更新台 —— 自动检测并更新本机 DSH 插件，失败给中文原因，需要重启时自动走完整重启链路。",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.17.0",
@@ -38,8 +38,6 @@
     "test": "node build-test.mjs && node --test tests/*.test.mjs",
     "check": "npm run typecheck && npm run test && npm run build",
     "e2e": "node scripts/e2e-host.mjs",
-    "e2e:broadcast": "node scripts/e2e-broadcast.mjs",
-    "e2e:real": "node scripts/e2e-real.mjs",
     "smoke": "node scripts/smoke.mjs && node scripts/smoke-strict.mjs"
   },
   "engines": {

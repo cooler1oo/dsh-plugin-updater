@@ -1,4 +1,4 @@
-/** 审查修复与功能补全的回归测试：重启阶段推进、重启脚本、播报日期扫描、失败重装与自动回退、密钥脱敏。 */
+/** 审查修复与功能补全的回归测试：重启阶段推进、重启脚本、失败重装与自动回退。 */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
@@ -11,12 +11,10 @@ import { buildRelaunchCommand } from '../lib/test/host-actions.js'
 import { mergeExemption } from '../lib/test/exemption.js'
 import { updateOne } from '../lib/test/updater.js'
 import { safePackageDir } from '../lib/test/pnpm-update.js'
-import { successesOn } from '../lib/test/broadcast-scheduler.js'
-import { writeBroadcast, listBroadcastDates, isValidBroadcastDate, readBroadcast } from '../lib/test/broadcast-file.js'
 import { createRunUpdate } from '../lib/test/update-flow.js'
 import { UpdaterState } from '../lib/test/state.js'
 import { DEFAULT_CONFIG } from '../lib/test/config.js'
-import { mountRoutes, MASKED_API_KEY, sanitizeConfig } from '../lib/test/routes.js'
+import { mountRoutes } from '../lib/test/routes.js'
 import { formatLocalDateTime, formatLogLine, formatLocalDate, dayLabel } from '../lib/test/client-format.js'
 
 test('#01: stopping 阶段在 bootId 变化后允许推进到 updating 并完成收敛', async () => {
@@ -60,31 +58,6 @@ test('#01: buildRelaunchCommand 使用完整路径并尊重 hideWindow 开关', 
 
   const visible = buildRelaunchCommand('1234', 'C:\\DSH\\DeepSeek Harness.exe', false)
   assert.equal(visible.includes('-WindowStyle Hidden'), false)
-})
-
-test('#03: listBroadcastDates 扫描历史播报并按日期倒序排列，readBroadcast 拒绝路径穿越', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'upd-bc-list-'))
-  process.env.DSH_PLUGIN_DATA_DIR = dir
-  writeBroadcast('2026年11月28日', '2026年11月28日-插件更新播报.md', '# 11.28')
-  writeBroadcast('2026年12月1日', '2026年12月1日-插件更新播报（当日无更新内容）.md', '# 12.1')
-  writeBroadcast('2026年11月30日', '2026年11月30日-插件更新播报.md', '# 11.30')
-
-  assert.deepEqual(listBroadcastDates(), ['2026年12月1日', '2026年11月30日', '2026年11月28日'])
-  assert.equal(isValidBroadcastDate('2026年12月1日'), true)
-  assert.equal(isValidBroadcastDate('../2026年12月1日'), false)
-  assert.equal(readBroadcast('../secret', 'x.md'), null)
-})
-
-test('#03: successesOn 按本地日期筛选且排除回退记录', () => {
-  const localMorning = new Date(2026, 11, 1, 1, 30, 0).toISOString()
-  const outcomes = [
-    { name: 'pkg-a', from: '1.0.0', to: '1.1.0', result: 'succeeded', finishedAt: localMorning },
-    { name: 'pkg-b', from: '1.1.0', to: '1.0.0', result: 'succeeded', note: '回退', finishedAt: localMorning },
-    { name: 'pkg-c', from: '1.0.0', to: '1.1.0', result: 'failed', finishedAt: localMorning },
-  ]
-  const picked = successesOn(outcomes, '2026年12月1日')
-  assert.equal(picked.length, 1)
-  assert.equal(picked[0].name, 'pkg-a')
 })
 
 test('#05: updateOne 捕获 poll 抛错并返回结构化失败结果', async () => {
@@ -218,39 +191,6 @@ test('#06/#08: update-flow 支持 reinstall 清理重装，并在失败损坏时
   const res2 = await runUpdate2('pkg-y', 'manual')
   assert.equal(rolledBackOp, 'op-99')
   assert.match(res2.note ?? '', /已自动回退/)
-})
-
-test('#08: routes 脱敏 API 密钥且回传占位符时不覆盖原密钥', async () => {
-  assert.equal(sanitizeConfig({ ...DEFAULT_CONFIG, broadcastCustomApiKey: 'sk-secret' }).broadcastCustomApiKey, MASKED_API_KEY)
-  const routes = new Map()
-  const state = new UpdaterState({ ...DEFAULT_CONFIG, broadcastCustomApiKey: 'sk-real-key' })
-  let lastPatched = null
-  mountRoutes(
-    { webServer: { port: 12345, register: (r) => { routes.set(r.path, r); return () => {} } } },
-    state,
-    {
-      stores: { pending: { load: async () => null }, restart: { load: async () => null } },
-      setConfig: (patch) => { lastPatched = patch },
-    },
-  )
-  const req = {
-    method: 'POST',
-    url: '/plugins/dsh-plugin-updater/config',
-    headers: { host: '127.0.0.1:12345' },
-    async *[Symbol.asyncIterator]() {
-      yield Buffer.from(JSON.stringify({ broadcastCustomApiKey: MASKED_API_KEY, autoUpdate: false }))
-    },
-  }
-  const chunks = []
-  const res = {
-    status: 0, headersSent: false,
-    writeHead(code) { this.status = code; this.headersSent = true },
-    end(c) { if (c) chunks.push(String(c)) },
-  }
-  await routes.get('/plugins/dsh-plugin-updater/config').handler(req, res)
-  assert.equal(res.status, 200)
-  assert.equal('broadcastCustomApiKey' in lastPatched, false)
-  assert.equal(JSON.parse(chunks.join('')).config.broadcastCustomApiKey, MASKED_API_KEY)
 })
 
 test('#09: 客户端时间格式化工具函数正常工作', () => {

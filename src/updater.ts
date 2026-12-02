@@ -55,7 +55,7 @@ export interface UpdateOutcome {
   /**
    * 对外的结局分类。
    *
-   * 控制台、历史与播报都读这一个字段，不再各自拿失败码猜结局。
+   * 控制台与历史都读这一个字段，不再各自拿失败码猜结局。
    */
   status?: UpdateStatus
   /** 失败码；成功时没有。 */

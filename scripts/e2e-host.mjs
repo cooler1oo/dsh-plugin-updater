@@ -25,9 +25,6 @@ const { appendEntry, markEffective } = await import('../lib/test/history.js')
 const { createRestartResume } = await import('../lib/test/resume-restart.js')
 const { mountRoutes } = await import('../lib/test/routes.js')
 const { schedule } = await import('../lib/test/restart-machine.js')
-const { formatDate } = await import('../lib/test/broadcast-scheduler.js')
-const broadcastFiles = await import('../lib/test/broadcast-file.js')
-const { createBroadcastSync } = await import('../lib/test/broadcast-sync.js')
 
 const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
 const harnessEntry = fileURLToPath(new URL('./e2e-harness.js', import.meta.url))
@@ -40,8 +37,6 @@ const harnessBundle = await build({
 const installed = { pkg: '1.0.0' }
 const state = new UpdaterState({
   ...DEFAULT_CONFIG, autoUpdate: false, preferDirect: true, allowRestart: true,
-  // 真机默认是 low，但所选模型只认 high：页面要能自动纠正，端到端就从这个错配开局。
-  broadcastProvider: 'workbuddy', broadcastModel: 'hy4flash-free', broadcastReasoningEffort: 'low',
 })
 const snapshot = () => ({
   checkedAt: new Date().toISOString(),
@@ -121,22 +116,6 @@ const resumeLastRestart = createRestartResume({
   log: (message) => events.push('log:' + message),
 })
 
-/** 假 changelog：直接给一段"发布说明"，避免 e2e 依赖外网。 */
-const fakeChangelog = {
-  fetch: async (name, to) => ({
-    kind: 'releases', commits: [], releases: [{ tag: 'v' + String(to), title: '', body: name + ' 修好了更新链路' }],
-  }),
-}
-const broadcastSync = createBroadcastSync({
-  history: () => state.history,
-  today: () => formatDate(new Date()),
-  config: () => state.config,
-  llm: () => ({ complete: async () => '## pkg：1.0.0 → 2.0.0\n\n更新链路已修好，重启后自动生效。\n\n**对你的影响**：不用再手动重启。' }),
-  modelLabel: () => 'e2e / fake',
-  changelog: fakeChangelog,
-  log: (message) => events.push('log:' + message),
-})
-
 // ---- 宿主 Web 服务 ----
 const events = []
 let sessions = false
@@ -159,7 +138,6 @@ function mountAll() {
     update: async (name) => {
       const result = await runUpdate(name)
       if (result.needsRestart === true && state.config.allowRestart) void resumeLastRestart(false)
-      await broadcastSync.sync()
       return result
     },
     updateAll: async () => {
@@ -168,7 +146,6 @@ function mountAll() {
       for (const item of [...state.snapshot.items]) {
         const result = await runUpdate(item.name)
         if (result.needsRestart === true && state.config.allowRestart) void resumeLastRestart(false)
-        await broadcastSync.sync()
         if (result.halted === true) return { ok: done > 0, done, message: result.message }
         if (result.ok) done += 1
       }
@@ -180,42 +157,11 @@ function mountAll() {
     history: async () => historyStore.load(),
     stores: { pending: pendingStore, restart: restartStore },
     bootStartedAt,
-    broadcast: async (date) => {
-      const target = date ?? broadcastFiles.listBroadcastDates()[0] ?? null
-      if (target === null) return null
-      const content = broadcastFiles.readBroadcast(target, `${target}-插件更新播报.md`)
-        ?? broadcastFiles.readBroadcast(target, `${target}-插件更新播报（当日无更新内容）.md`)
-      return content === null ? null : { date: target, content }
-    },
-    broadcastDates: async () => broadcastFiles.listBroadcastDates(),
-    broadcastUnread: async () => ({ date: broadcastFiles.listBroadcastDates()[0] ?? null, unread: false }),
-    markBroadcastRead: async () => ({ ok: true }),
     logs: async () => events,
-    // 假模型目录：workbuddy 的 hy4flash-free 只支持 high（真机就是这个组合）。
-    models: async () => [{
-      id: 'workbuddy', name: 'WorkBuddy',
-      models: [{ id: 'hy4flash-free', name: 'Hy4 flash', efforts: ['high'], defaultEffort: 'high' }],
-    }],
     setConfig: (patch) => { state.setConfig({ ...state.config, ...patch }) },
   }
   mounted = mountRoutes({ webServer }, state, deps)
 }
-
-// 播种一份旧格式播报：这个插件已经写过一条，但只有「没拿到说明」的旧说法。
-// 端到端要验证：拿到真实发布说明后整段被重写，且文件里不留下重复段落。
-const seededDate = formatDate(new Date())
-broadcastFiles.writeBroadcast(seededDate, seededDate + '-插件更新播报.md', [
-  '# ' + seededDate + ' · 插件更新播报',
-  '',
-  '## pkg：1.0.0 → 2.0.0',
-  '',
-  '本次为版本更新，未获取到具体改动说明。',
-  '',
-  '---',
-  '',
-  '旧元信息',
-].join('\n'))
-broadcastFiles.markAppended(seededDate, 'pkg', '2.0.0')
 
 const page = () => `<!doctype html><meta charset="utf-8"><title>更新台 E2E</title>
 <div id="root" style="padding:24px;font-family:system-ui"></div>
@@ -254,11 +200,6 @@ const server = createServer((req, res) => {
         store: await restartStore.load(),
         history: await historyStore.load(),
         snapshot: state.snapshot,
-        broadcasts: broadcastFiles.listBroadcastDates().map((date) => ({
-          date,
-          content: broadcastFiles.readBroadcast(date, date + '-插件更新播报.md')
-            ?? broadcastFiles.readBroadcast(date, date + '-插件更新播报（当日无更新内容）.md'),
-        })),
       }))
       return
     }
@@ -277,7 +218,6 @@ const server = createServer((req, res) => {
         state.setHistory(effective)
         await historyStore.save(effective)
       }
-      await broadcastSync.sync()
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ events, store: await restartStore.load() }))
       return
