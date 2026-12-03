@@ -1,17 +1,18 @@
 # 插件更新台 · dsh-plugin-updater
 
-自动检测并更新本机 DSH 插件，把每次更新记成看得懂的中文日志；遇到需要重启时支持自动整批收口或顶部一键重启。
+自动检测并更新本机 DSH 插件，支持按插件设置更新策略与大版本护栏，把每次更新记成看得懂的中文日志；遇到需要重启时支持自动整批收口或顶部一键重启。
 
 ## 它解决什么问题
 
-DSH 装的插件会不断出新版本。手动一个个去插件页点更新很麻烦，而且有些插件因为「发布年龄」或「正被占用」装不上，原因还看不懂。
+DSH 装的插件会不断出新版本。手动一个个去插件页点更新很麻烦，而且有些插件因为「发布年龄」或「正被占用」装不上，原因还看不懂；同时跨主版本升级或某些关键插件也不希望被后台贸然自动升级。
 
 这个插件替你做完这些事：
 
 - 定时检查哪些插件有新版本（含发布年龄暂缓版）；
 - 自动按批次安装，并在需要时自动添加发布年龄豁免；
+- **插件更新策略与大版本护栏**：支持按插件设置「仅手动更新」或「跳过当前版本」（独立存于 `policies.json`）；遇到跨主版本升级（如 `1.x → 2.0.0`）时，自动巡查与「全部更新」默认拦截且不刷实时日志，需在列表页二次确认后按目标主版本放行；
 - **手动与自动重启解耦**：后台自动更新会在整批装完后统一走完整重启链路；手动单条/全部更新或直装回退不会擅自关闭 DSH，而是在顶部待重启卡片提供带二次确认的「立即重启 DSH」一键按钮；
-- 每次更新都写进实时日志：失败给中文原因，成功可展开查看该插件 GitHub 仓库的发布说明。
+- 每次更新都写进实时日志（按保留期清理、5000 条安全兜底上限）：失败给中文原因，成功可展开查看该插件 GitHub 仓库的发布说明。
 
 ## 安装
 
@@ -27,9 +28,9 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 | 标签 | 用途 |
 |---|---|
-| 概览 | 可更新插件卡片、「全部更新」「立即检测」、顶部待重启/排队状态卡片（含一键重启与失败重试/忽略）、实时更新日志（成功条目可展开查看升级区间内的 GitHub Release 发布说明） |
-| 列表 | 可更新插件列表 + 更新成功记录（仅保留版本号变更、本地时间与合法可回退下拉，不重复展示更新说明） |
-| 设置 | 基础 6 项 + 高级 4 项共 10 项配置，非法输入自动回弹为当前有效值 |
+| 概览 | 可更新插件拆分计数（可自动更新 / 大版本待确认 / 已设受限策略）、「全部更新」「立即检测」、顶部待重启/排队状态卡片（含一键重启与失败重试/忽略）、实时更新日志（成功条目可展开查看升级区间内的 GitHub Release 发布说明） |
+| 列表 | 可更新插件列表（含大版本徽章与二次确认放行、单插件「仅手动更新 / 跳过此版本 / 恢复默认」快捷操作）+ 更新成功记录（仅保留版本号变更、本地时间与合法可回退下拉，不重复展示更新说明） |
+| 设置 | 基础 6 项 + 高级 4 项共 10 项配置（非法输入自动回弹为当前有效值）+ 插件更新策略集中管理（查看与一键恢复受限插件） |
 | 诊断 | 插件运行日志，排查用 |
 
 ## 配置项（共 10 项）
@@ -42,8 +43,8 @@ dsh plugin --profile desktop add dsh-plugin-updater
 | 优先直装 | `preferDirect` | 关 | 跳过市场直接覆盖目标插件文件；遇文件占用直接登记重启待办，不回退市场 |
 | 检查间隔 | `checkIntervalSeconds` | 30 秒 | 两次检查之间等待的秒数（10–86400 秒，改完立即生效） |
 | 活动时段 | `activeWindow` | 08:00-23:10 | 时段外不检查也不自动更新（格式 `HH:MM-HH:MM`） |
-| 历史保留期 | `historyRetentionDays` | 14 天 | 可选 14 / 30 / 自定义（7–365 天整数），超期直接清理 |
-| 通知方式 | `notifyMode` | banner | `banner` 横幅提醒 / `silent` 静默（仅保留错误提示） |
+| 历史保留期 | `historyRetentionDays` | 14 天 | 可选 14 / 30 / 自定义（7–365 天整数），日常按保留期清理（5000 条安全兜底上限） |
+| 通知方式 | `notifyMode` | banner | `banner` 面板内横幅提醒 / `silent` 静默（仅保留错误提示）；全插件零 Windows 系统通知 |
 
 **高级设置（4 项）**
 
@@ -54,17 +55,20 @@ dsh plugin --profile desktop add dsh-plugin-updater
 | 重启时隐藏窗口 | `hideWindowOnRestart` | 开 | 尽量减少重启时的前台闪动 |
 | 异常时自动回退 | `autoRollback` | 开 | 新版本明显装坏时自动退回上一版本 |
 
-## HTTP 接口（12 条）
+> 按插件粒度的更新策略（`manualOnly`、`skipVersion`、`approvedMajorVersion`）独立存于本机 `policies.json`，不混入 `config.json`。
 
-所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`）、历史与日志（`GET /history`、`GET /logs`）、回退与发布说明（`GET /rollback-versions`、`GET /changelog`）、检测与更新（`POST /refresh`、`POST /update`、`POST /update-all`）、回退与配置（`POST /rollback`、`POST /config`）以及一键重启控制（`POST /restart`、`POST /restart-dismiss`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
+## HTTP 接口（13 条）
+
+所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`，含 `policies`）、历史与日志（`GET /history`、`GET /logs`）、回退与发布说明（`GET /rollback-versions`、`GET /changelog`）、检测与更新（`POST /refresh`、`POST /update` 支持 `confirmMajor`、`POST /update-all`）、回退/配置/策略（`POST /rollback`、`POST /config`、`POST /policy`）以及一键重启控制（`POST /restart`、`POST /restart-dismiss`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
 
 ## 详细说明
 
-- [docs/插件说明.md](docs/插件说明.md)：机制细节、模块架构、10 项配置、12 条接口、本机数据与已知限制
+- [docs/插件说明.md](docs/插件说明.md)：机制细节、模块架构、10 项配置、13 条接口、本机数据与已知限制
 - [docs/功能与预期效果.md](docs/功能与预期效果.md)：能力清单、预期效果、达标判据与验证状态
-- [docs/功能池.md](docs/功能池.md)：暂缓功能与未来可拓展待办规划
+- [docs/功能池.md](docs/功能池.md)：M1 已交付留痕、M2/M3 后续规划与暂缓构想
 - [GLOSSARY.md](GLOSSARY.md)：领域术语表
 - [docs/adr/0004-layered-architecture.md](docs/adr/0004-layered-architecture.md)：单向四层架构与自动化架构守卫决策
+- [docs/adr/0005-in-app-notifications.md](docs/adr/0005-in-app-notifications.md)：内置推送提醒与零 Windows 系统通知策略决策
 
 ## 常见问题
 
@@ -72,13 +76,17 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 DSH 有一层保护：新版本发布后要观察一段时间才允许安装，避免刚上线的严重缺陷影响你。这个插件会自动给这类版本开豁免，让它能正常装上。
 
+**为什么有的插件有新版本却没自动更新？**
+
+先看列表页或概览页的拆分提示：要么你为它设了「仅手动更新 / 跳过此版本」，要么它属于跨主版本升级（例如 `1.x → 2.0.0`）被大版本护栏拦截了。去列表页点「更新」并二次确认即可手动升级，装上后会自动清理对应的跳过或大版本放行记录。
+
 **为什么更新需要重启 DSH？**
 
 有些插件在运行中被 DSH 持有，DSH 不允许直接替换文件。需要暂时停用插件、重启 DSH、完成更新并重新启用。后台自动更新会在整批装完且满足空闲条件时自动完成；手动更新或直装回退则会在顶部挂出「立即重启 DSH」按钮，由你决定重启时机。
 
 **数据会上传吗？**
 
-不会。所有状态、历史、配置与日志都在本机。
+不会。所有状态、策略、历史、配置与日志都在本机。
 
 ## 已知限制
 
@@ -89,10 +97,10 @@ DSH 有一层保护：新版本发布后要观察一段时间才允许安装，�
 
 ```bash
 npm install
-npm run check                 # 类型检查 + 架构守卫 + 265 条单元测试 + 构建 lib/
-npm run smoke                 # 宿主路由冒烟与严格 getter 校验（12 条路由）
+npm run check                  # 类型检查 + 架构守卫（50 文件 0 违规）+ 298 条单元测试 + 构建 lib/
+npm run smoke                  # 宿主路由冒烟与严格 getter 校验（13 条路由）
 node scripts/verify-client.mjs # 客户端入口与 slots 校验
-node scripts/e2e-run.mjs       # 10/10 自动化端到端验证（复用 UpdateScheduler 假宿主）
+node scripts/e2e-run.mjs       # 13/13 自动化端到端验证（复用 UpdateScheduler 假宿主）
 ```
 
 ## 许可
