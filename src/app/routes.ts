@@ -4,7 +4,7 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import { isValidIsoTimestamp, type PluginPolicies, type PolicyPatch } from '../shared/policy.ts'
 import type {
   ChangelogResult,
   HistoryEntry,
@@ -144,6 +144,24 @@ function parsePolicyRequest(body: Record<string, unknown>): { name: string; patc
     }
     patch.skipVersion = body.skipVersion
     hasAction = true
+  }
+  if (body.stabilityDismissedAt !== undefined) {
+    if (body.stabilityDismissedAt === null) {
+      patch.stabilityDismissedAt = null
+      hasAction = true
+    } else if (typeof body.stabilityDismissedAt === 'string') {
+      const trimmed = body.stabilityDismissedAt.trim()
+      if (trimmed === '') {
+        patch.stabilityDismissedAt = null
+      } else if (isValidIsoTimestamp(trimmed)) {
+        patch.stabilityDismissedAt = trimmed
+      } else {
+        throw new HttpError(400, 'stabilityDismissedAt 必须为合法 ISO 时间戳或 null')
+      }
+      hasAction = true
+    } else {
+      throw new HttpError(400, 'stabilityDismissedAt 必须为合法 ISO 时间戳或 null')
+    }
   }
 
   if (!hasAction) throw new HttpError(400, '请至少提供一项策略变更')

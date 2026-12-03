@@ -149,10 +149,15 @@ export interface ReleaseNote {
   body: string
 }
 
+/** 更新说明命中的兜底来源。 */
+export type ChangelogSource = 'github-release' | 'repo-changelog' | 'npm-cdn' | 'local-package'
+
 /** 一次更新说明查询的结果：releases 为主数据，commits 仅作向后兼容的可选空字段。 */
 export interface ChangelogResult {
   /** 说明来源：releases 表示版本发布说明，none 表示没有。 */
   kind: 'releases' | 'none'
+  /** 实际命中的兜底来源；kind 为 releases 时填写。 */
+  source?: ChangelogSource
   /** 发布说明列表；仅 kind 为 releases 时非空。 */
   releases: ReleaseNote[]
   /** 保留兼容字段，恒为空数组。 */

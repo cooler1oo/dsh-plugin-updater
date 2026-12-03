@@ -13,6 +13,8 @@ export interface PluginPolicy {
   skipVersion?: string
   /** 已放行的跨大版本目标主版本号（正整数，安装成功或已升级至该主版本后自动清理）。 */
   approvedMajorVersion?: number
+  /** 已忽略低稳定性建议的异常时间戳（合法 ISO 8601 字符串；后续再出现更新的异常时重新提示）。 */
+  stabilityDismissedAt?: string
 }
 
 /** 全部带有持久化策略字段的插件映射（按插件名索引；无任何策略字段不保留空项）。 */
@@ -25,6 +27,8 @@ export interface PolicyPatch {
   skipVersion?: string | null
   /** 传正整数表示放行该目标主版本；传 null 表示清除已放行主版本。 */
   approvedMajorVersion?: number | null
+  /** 传合法 ISO 时间戳表示忽略至该异常时间；传 null 或空串表示清除忽略记录。 */
+  stabilityDismissedAt?: string | null
   /** 传 true 表示恢复默认（清除该插件全部策略）。 */
   reset?: boolean
 }
@@ -132,6 +136,15 @@ function isValidApprovedMajor(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+
+/** 校验是否为合法可解析的 ISO 8601 时间戳字符串。 */
+export function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return ISO_TIMESTAMP_RE.test(trimmed) && Number.isFinite(Date.parse(trimmed))
+}
+
 /** 归一化单条插件策略；若无任何有效持久化字段则返回 null（便于自动清理空项）。 */
 export function normalizePolicy(raw: unknown): PluginPolicy | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -144,6 +157,9 @@ export function normalizePolicy(raw: unknown): PluginPolicy | null {
   }
   if (isValidApprovedMajor(obj.approvedMajorVersion)) {
     out.approvedMajorVersion = obj.approvedMajorVersion
+  }
+  if (isValidIsoTimestamp(obj.stabilityDismissedAt)) {
+    out.stabilityDismissedAt = obj.stabilityDismissedAt.trim()
   }
   return hasAnyPolicy(out) ? out : null
 }
@@ -168,6 +184,7 @@ export function applyPolicyPatch(current: PluginPolicy | undefined, patch: Polic
     ...(current?.manualOnly === true ? { manualOnly: true } : {}),
     ...(current?.skipVersion !== undefined ? { skipVersion: current.skipVersion } : {}),
     ...(current?.approvedMajorVersion !== undefined ? { approvedMajorVersion: current.approvedMajorVersion } : {}),
+    ...(current?.stabilityDismissedAt !== undefined ? { stabilityDismissedAt: current.stabilityDismissedAt } : {}),
   }
   if (typeof patch.manualOnly === 'boolean') {
     if (patch.manualOnly) next.manualOnly = true
@@ -188,6 +205,13 @@ export function applyPolicyPatch(current: PluginPolicy | undefined, patch: Polic
       next.approvedMajorVersion = patch.approvedMajorVersion
     }
   }
+  if (patch.stabilityDismissedAt !== undefined) {
+    if (patch.stabilityDismissedAt === null || patch.stabilityDismissedAt.trim() === '') {
+      delete next.stabilityDismissedAt
+    } else if (isValidIsoTimestamp(patch.stabilityDismissedAt)) {
+      next.stabilityDismissedAt = patch.stabilityDismissedAt.trim()
+    }
+  }
   return normalizePolicy(next)
 }
 
@@ -196,10 +220,14 @@ export function hasRestrictedPolicy(policy: PluginPolicy | undefined): boolean {
   return policy !== undefined && (policy.manualOnly === true || normalizeVersionString(policy.skipVersion) !== '')
 }
 
-/** 判定一条策略是否包含任意持久化字段（含 approvedMajorVersion，决定是否保留在 policies.json 中）。 */
+/** 判定一条策略是否包含任意持久化字段（含 approvedMajorVersion 与 stabilityDismissedAt，决定是否保留在 policies.json 中）。 */
 export function hasAnyPolicy(policy: PluginPolicy | undefined): boolean {
   if (policy === undefined) return false
-  return hasRestrictedPolicy(policy) || isValidApprovedMajor(policy.approvedMajorVersion)
+  return (
+    hasRestrictedPolicy(policy)
+    || isValidApprovedMajor(policy.approvedMajorVersion)
+    || isValidIsoTimestamp(policy.stabilityDismissedAt)
+  )
 }
 
 /** 判定插件在批量/自动更新时是否被用户策略拦截（命中 manualOnly 或 skipVersion === target）。 */

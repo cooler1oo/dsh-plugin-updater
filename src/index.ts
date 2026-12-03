@@ -11,7 +11,11 @@ import { createHistoryRepository } from './domain/history.ts'
 import { createPolicyRepository } from './domain/policy.ts'
 import { schedule } from './domain/restart-machine.ts'
 import { UpdaterState } from './domain/state.ts'
-import { createChangelogClient } from './infra/changelog.ts'
+import {
+  createChangelogClient,
+  readLocalPackageChangelog,
+  readLocalPackageVersion,
+} from './infra/changelog.ts'
 import { ConfigStore } from './infra/config-store.ts'
 import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './infra/deferred-store.ts'
 import { createHistoryStore } from './infra/history-store.ts'
@@ -43,7 +47,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const policyRepo = createPolicyRepository(createPolicyStore())
   const adapters = { ...createAdapters(), history: historyRepo }
   const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
-  const changelog = createChangelogClient({ registryOf: readRegistry })
+  const changelog = createChangelogClient({
+    registryOf: readRegistry,
+    readLocalChangelog: readLocalPackageChangelog,
+    installedVersionOf: readLocalPackageVersion,
+  })
 
   const pendingStore = createDeferredStore(PENDING_FILE)
   const restartStore = createDeferredStore(RESTART_FILE)
