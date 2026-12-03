@@ -278,3 +278,137 @@ test('旧版单包重启文件处于 relaunching 且 allowRestart=false 时重�
   assert.ok(seen.includes('enable:pkg-a'))
   assert.equal(await restartStore.load(), null)
 })
+
+import { createMemoryPolicyStore, createPolicyRepository } from '../lib/test/domain/policy.js'
+
+test('advanceRestart 跨重启收尾成功后通过 onUpdateSucceeded 清理 approvedMajorVersion 与 skipVersion 并保留 manualOnly', async () => {
+  const policyRepo = createPolicyRepository(createMemoryPolicyStore({
+    'pkg-a': { manualOnly: true, skipVersion: '2.0.0', approvedMajorVersion: 2 },
+    'pkg-b': { skipVersion: '3.0.0', approvedMajorVersion: 3 },
+  }))
+  await policyRepo.load()
+
+  const pendingStore = createMemoryStore()
+  const restartStore = createMemoryStore()
+  const boot = { value: 'boot-A' }
+  const state = new UpdaterState({ ...DEFAULT_CONFIG, allowRestart: true })
+  const history = createHistoryRepository(createHistoryMemStore([]))
+  await history.load()
+
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => state.snapshot,
+        operationState: async () => null,
+        installedVersions: async () => ({ 'pkg-a': '2.0.0', 'pkg-b': '3.0.0' }),
+        waitReady: async () => true,
+      },
+      pnpm: {
+        install: async () => ({ ok: true, detail: 'ok' }),
+      },
+      profile: {
+        readDependency: () => null,
+        hasPackage: () => false,
+        enablePlugin: async () => ({ ok: true }),
+        hostActions: () => ({
+          currentBoot: async () => boot.value,
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          runUpdate: async () => ({ ok: true }),
+          enablePlugin: async () => ({ ok: true }),
+        }),
+      },
+    },
+    history,
+    state,
+    stores: { pending: pendingStore, restart: restartStore },
+    runUpdate: async () => ({ ok: true }),
+    onUpdateSucceeded: policyRepo.onUpdateSucceeded,
+    bootStartedAt: () => BOOT,
+    log: () => {},
+  })
+
+  await schedule(restartStore, 'pkg-a', '2.0.0')
+  await schedule(restartStore, 'pkg-b', '3.0.0')
+
+  // 重启前进入 relaunching：尚未收敛，不得提前清理策略
+  await coordinator.advanceRestart(false)
+  assert.equal((await restartStore.load()).phase, 'relaunching')
+  assert.deepEqual(policyRepo.get('pkg-a'), { manualOnly: true, skipVersion: '2.0.0', approvedMajorVersion: 2 })
+  assert.deepEqual(policyRepo.get('pkg-b'), { skipVersion: '3.0.0', approvedMajorVersion: 3 })
+
+  // 重启后收敛成功：自动清理两个插件的 approvedMajorVersion 与 skipVersion，保留 manualOnly
+  boot.value = 'boot-B'
+  await coordinator.advanceRestart(true)
+  assert.equal(await restartStore.load(), null)
+  assert.deepEqual(policyRepo.get('pkg-a'), { manualOnly: true })
+  assert.equal(policyRepo.get('pkg-b'), undefined)
+})
+
+test('settleDrain 市场排队成功收尾后通过 onUpdateSucceeded 清理策略；失败时不误清', async () => {
+  const policyRepo = createPolicyRepository(createMemoryPolicyStore({
+    'pkg-ok': { manualOnly: true, skipVersion: '2.0.0', approvedMajorVersion: 2 },
+    'pkg-fail': { skipVersion: '2.0.0', approvedMajorVersion: 2 },
+  }))
+  await policyRepo.load()
+
+  const pendingStore = createMemoryStore()
+  const restartStore = createMemoryStore()
+  const state = new UpdaterState({ ...DEFAULT_CONFIG, allowRestart: true })
+  const history = createHistoryRepository(createHistoryMemStore([]))
+  await history.load()
+
+  let currentInstalled = { 'pkg-ok': '2.0.0' }
+  let currentOp = { state: 'succeeded', installedVersion: '2.0.0' }
+
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => state.snapshot,
+        operationState: async () => currentOp,
+        installedVersions: async () => currentInstalled,
+        waitReady: async () => true,
+      },
+      pnpm: {
+        install: async () => ({ ok: true, detail: 'ok' }),
+      },
+      profile: {
+        readDependency: () => '1.0.0',
+        hasPackage: () => true,
+        enablePlugin: async () => ({ ok: true }),
+        hostActions: () => ({
+          currentBoot: async () => 'boot-A',
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          runUpdate: async () => ({ ok: true }),
+          enablePlugin: async () => ({ ok: true }),
+        }),
+      },
+    },
+    history,
+    state,
+    stores: { pending: pendingStore, restart: restartStore },
+    runUpdate: async () => ({ ok: true }),
+    onUpdateSucceeded: policyRepo.onUpdateSucceeded,
+    bootStartedAt: () => BOOT,
+    log: () => {},
+  })
+
+  // 1. 市场排队成功收尾 -> 清理 skipVersion 与 approvedMajorVersion，保留 manualOnly
+  await coordinator.queue.register({
+    name: 'pkg-ok', target: '2.0.0', source: 'drain', operationId: 'op-ok', from: '1.0.0', note: '排队',
+  })
+  assert.equal(await coordinator.settleDrain(), true)
+  assert.deepEqual(policyRepo.get('pkg-ok'), { manualOnly: true })
+
+  // 2. 市场排队失败收尾 -> 不得误清策略
+  currentInstalled = { 'pkg-fail': '1.0.0' }
+  currentOp = { state: 'failed' }
+  await coordinator.queue.register({
+    name: 'pkg-fail', target: '2.0.0', source: 'drain', operationId: 'op-fail', from: '1.0.0', note: '排队',
+  })
+  assert.equal(await coordinator.settleDrain(), true)
+  assert.deepEqual(policyRepo.get('pkg-fail'), { skipVersion: '2.0.0', approvedMajorVersion: 2 })
+})

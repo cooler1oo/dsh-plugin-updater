@@ -226,3 +226,158 @@ test('GET /status 直接从 deps.history() 读取历史并改口已生效，Upda
   assert.equal(body.history[0].note, '已覆盖安装，已生效')
   assert.equal(body.history[0].needsRestart, false)
 })
+
+function fakePostJsonReq(path, body, headers = {}) {
+  const payload = Buffer.from(JSON.stringify(body), 'utf8')
+  return {
+    method: 'POST',
+    url: path,
+    headers: { host: '127.0.0.1:12345', ...headers },
+    async *[Symbol.asyncIterator]() { yield payload },
+  }
+}
+
+test('GET /status 透出 policies 且 POST /policy 支持更新、重置与 400/403 参数与同源校验', async () => {
+  const { createMemoryPolicyStore, createPolicyRepository } = await import('../lib/test/domain/policy.js')
+  const policyRepo = createPolicyRepository(createMemoryPolicyStore({ 'pkg-init': { manualOnly: true } }))
+  await policyRepo.load()
+
+  const { routes } = mountWithSealedContext({
+    policies: () => policyRepo.all(),
+    updatePolicy: (name, patch) => policyRepo.update(name, patch),
+  })
+
+  // 1. GET /status 透出 policies
+  const statusRes = fakeRes()
+  routes.get('/plugins/dsh-plugin-updater/status').handler(fakeReq('GET', '/plugins/dsh-plugin-updater/status'), statusRes)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(statusRes.status, 200)
+  assert.deepEqual(JSON.parse(statusRes.chunks.join('')).policies, { 'pkg-init': { manualOnly: true } })
+
+  const policyRoute = routes.get('/plugins/dsh-plugin-updater/policy')
+  assert.ok(policyRoute !== undefined, 'POST /policy 路由应已注册')
+
+  // 2. 跨源请求返回 403
+  const res403 = fakeRes()
+  await policyRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-a', manualOnly: true }, { origin: 'http://evil.example' }),
+    res403,
+  )
+  assert.equal(res403.status, 403)
+
+  // 3. 非法参数返回 400（缺 name / 非法字段类型 / 空补丁）
+  for (const badBody of [
+    {},
+    { name: '   ', manualOnly: true },
+    { name: 'pkg-a' },
+    { name: 'pkg-a', manualOnly: 'yes' },
+    { name: 'pkg-a', skipVersion: 123 },
+    { name: 'pkg-a', reset: 'true' },
+  ]) {
+    const res400 = fakeRes()
+    await policyRoute.handler(fakePostJsonReq('/plugins/dsh-plugin-updater/policy', badBody), res400)
+    assert.equal(res400.status, 400, `期望 400: ${JSON.stringify(badBody)}`)
+  }
+
+  // 4. 正常更新与重置返回 { ok: true, policies }
+  const resUpdate = fakeRes()
+  await policyRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-a', skipVersion: '2.1.0', manualOnly: true }),
+    resUpdate,
+  )
+  assert.equal(resUpdate.status, 200)
+  assert.deepEqual(JSON.parse(resUpdate.chunks.join('')), {
+    ok: true,
+    policies: {
+      'pkg-init': { manualOnly: true },
+      'pkg-a': { manualOnly: true, skipVersion: '2.1.0' },
+    },
+  })
+
+  const resReset = fakeRes()
+  await policyRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-a', reset: true }),
+    resReset,
+  )
+  assert.equal(resReset.status, 200)
+  assert.deepEqual(JSON.parse(resReset.chunks.join('')), {
+    ok: true,
+    policies: { 'pkg-init': { manualOnly: true } },
+  })
+})
+
+test('client/api updatePolicy 请求 POST /policy 并发送 JSON 载荷', async () => {
+  const { updatePolicy } = await import('../lib/test/client-api.js')
+  const calls = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init?.method, init?.body])
+    return { ok: true, status: 200, json: async () => ({ ok: true, policies: { 'pkg-a': { manualOnly: true } } }) }
+  }
+  try {
+    const res = await updatePolicy('pkg-a', { manualOnly: true })
+    assert.equal(res.ok, true)
+    assert.deepEqual(res.policies, { 'pkg-a': { manualOnly: true } })
+    assert.deepEqual(calls, [
+      ['/plugins/dsh-plugin-updater/policy', 'POST', JSON.stringify({ name: 'pkg-a', manualOnly: true })],
+    ])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('POST /update 透传 confirmMajor 并在未确认时原样返回 requiresMajorConfirm', async () => {
+  const calls = []
+  const { routes } = mountWithSealedContext({
+    update: async (name, opts) => {
+      calls.push([name, opts])
+      if (opts?.confirmMajor !== true) {
+        return { ok: false, requiresMajorConfirm: true, message: '需要大版本确认' }
+      }
+      return { ok: true, message: '更新成功' }
+    },
+  })
+  const updateRoute = routes.get('/plugins/dsh-plugin-updater/update')
+  assert.ok(updateRoute !== undefined, 'POST /update 路由应已注册')
+
+  const resBlocked = fakeRes()
+  await updateRoute.handler(fakePostJsonReq('/plugins/dsh-plugin-updater/update', { name: 'pkg-major' }), resBlocked)
+  assert.equal(resBlocked.status, 200)
+  assert.deepEqual(JSON.parse(resBlocked.chunks.join('')), {
+    ok: false,
+    requiresMajorConfirm: true,
+    message: '需要大版本确认',
+  })
+
+  const resConfirmed = fakeRes()
+  await updateRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/update', { name: 'pkg-major', confirmMajor: true }),
+    resConfirmed,
+  )
+  assert.equal(resConfirmed.status, 200)
+  assert.deepEqual(JSON.parse(resConfirmed.chunks.join('')), { ok: true, message: '更新成功' })
+  assert.deepEqual(calls, [
+    ['pkg-major', undefined],
+    ['pkg-major', { confirmMajor: true }],
+  ])
+})
+
+test('client/api updatePlugin 支持透传 confirmMajor 选项', async () => {
+  const { updatePlugin } = await import('../lib/test/client-api.js')
+  const calls = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init?.method, init?.body])
+    return { ok: true, status: 200, json: async () => ({ ok: true }) }
+  }
+  try {
+    await updatePlugin('pkg-a')
+    await updatePlugin('pkg-major', { confirmMajor: true })
+    assert.deepEqual(calls, [
+      ['/plugins/dsh-plugin-updater/update', 'POST', JSON.stringify({ name: 'pkg-a' })],
+      ['/plugins/dsh-plugin-updater/update', 'POST', JSON.stringify({ name: 'pkg-major', confirmMajor: true })],
+    ])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
