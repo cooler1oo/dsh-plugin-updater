@@ -5,7 +5,7 @@ import type { PluginPolicies, PluginPolicy, PolicyPatch } from '../shared/policy
 import { isMajorGuardBlocked, isMajorUpgrade, normalizeVersionString } from '../shared/policy.ts'
 import type { HistoryEntry, UpdateItem, UpdateOptions } from '../shared/types.ts'
 import { policyBusyKey } from './format.ts'
-import { SuccessRecords } from './records.tsx'
+import { SuccessRecords } from './success-records.tsx'
 
 /** 列表标签页：可更新项 + 更新成功记录。 */
 export function UpdatesListTab({
