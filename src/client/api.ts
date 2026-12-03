@@ -1,4 +1,5 @@
 /** 前端访问 host 的 HTTP 封装。 */
+import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
 import type {
   ChangelogResult,
   HistoryEntry,
@@ -6,6 +7,8 @@ import type {
   RestartView,
   RollbackOption,
   Snapshot,
+  UpdateOptions,
+  UpdateResult,
   UpdaterConfig,
 } from '../shared/types.ts'
 
@@ -14,6 +17,8 @@ export interface StatusResponse {
   snapshot: Snapshot
   config: UpdaterConfig
   history: HistoryEntry[]
+  /** 按插件维度的更新策略映射。 */
+  policies?: PluginPolicies
   /** 已排进市场队列、还没落地的更新；没有时为 null。 */
   pending?: PendingView | null
   /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
@@ -37,10 +42,14 @@ export async function refresh(): Promise<{ snapshot: Snapshot }> {
   return await request<{ snapshot: Snapshot }>('refresh', { method: 'POST' })
 }
 
-/** 更新一个插件。 */
-export async function updatePlugin(name: string): Promise<{ ok: boolean; message?: string }> {
+/** 更新一个插件（跨大版本升级确认后传 confirmMajor: true）。 */
+export async function updatePlugin(
+  name: string,
+  opts?: UpdateOptions,
+): Promise<UpdateResult> {
+  const body = opts?.confirmMajor === true ? { name, confirmMajor: true } : { name }
   return await request('update', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })
 }
 
@@ -89,5 +98,17 @@ export async function fetchLogs(): Promise<{ lines: string[] }> {
 export async function patchConfig(patch: Partial<UpdaterConfig>): Promise<{ ok: boolean; config: UpdaterConfig }> {
   return await request('config', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  })
+}
+
+/** 更新或重置单个插件的更新策略。 */
+export async function updatePolicy(
+  name: string,
+  patch: PolicyPatch,
+): Promise<{ ok: boolean; policies: PluginPolicies; message?: string }> {
+  return await request('policy', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, ...patch }),
   })
 }

@@ -4,7 +4,15 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { ChangelogResult, HistoryEntry, RollbackOption, Snapshot } from '../shared/types.ts'
+import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import type {
+  ChangelogResult,
+  HistoryEntry,
+  RollbackOption,
+  Snapshot,
+  UpdateOptions,
+  UpdateResult,
+} from '../shared/types.ts'
 import { pendingView, restartView } from '../shared/views.ts'
 import type { DeferredStore } from '../domain/deferred.ts'
 import { markEffective } from '../domain/history.ts'
@@ -37,12 +45,21 @@ interface HostCtx {
   webServer: WebServer
 }
 
+/** 带 HTTP 状态码的路由错误（如 400 参数校验失败）。 */
+class HttpError extends Error {
+  readonly status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 /** 路由依赖的行为。 */
 export interface RouteDeps {
   /** 触发一次检测。 */
   refresh: () => Promise<Snapshot>
-  /** 更新一个插件。 */
-  update: (name: string) => Promise<{ ok: boolean; message?: string; halted?: boolean }>
+  /** 更新一个插件（支持 confirmMajor 确认跨大版本升级）。 */
+  update: (name: string, opts?: UpdateOptions) => Promise<UpdateResult>
   /** 依次更新全部可更新插件。 */
   updateAll: () => Promise<{ ok: boolean; done: number; message?: string }>
   /** 回退一个插件；给了版本时退到该版本。 */
@@ -53,6 +70,10 @@ export interface RouteDeps {
   changelog: (name: string, target?: string, from?: string) => Promise<ChangelogResult>
   /** 读取历史。 */
   history: () => Promise<HistoryEntry[]>
+  /** 读取当前插件更新策略映射；可选以兼容旧调用方。 */
+  policies?: () => PluginPolicies
+  /** 更新或重置单个插件策略并返回最新映射；可选以兼容旧调用方。 */
+  updatePolicy?: (name: string, patch: PolicyPatch) => Promise<PluginPolicies> | PluginPolicies
   /** 本次宿主进程启动时间（ISO）；用来判断「重启后生效」的提示该不该改口。 */
   bootStartedAt?: string
   /** 两个待办存储：与协调器、收尾逻辑共用同一实例。 */
@@ -99,6 +120,36 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
+/** 校验并解析 POST /policy 请求体，非法参数抛 400。 */
+function parsePolicyRequest(body: Record<string, unknown>): { name: string; patch: PolicyPatch } {
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  if (name === '') throw new HttpError(400, '缺少有效的插件名')
+
+  const patch: PolicyPatch = {}
+  let hasAction = false
+
+  if (body.reset !== undefined) {
+    if (typeof body.reset !== 'boolean') throw new HttpError(400, 'reset 必须为布尔值')
+    patch.reset = body.reset
+    if (body.reset) hasAction = true
+  }
+  if (body.manualOnly !== undefined) {
+    if (typeof body.manualOnly !== 'boolean') throw new HttpError(400, 'manualOnly 必须为布尔值')
+    patch.manualOnly = body.manualOnly
+    hasAction = true
+  }
+  if (body.skipVersion !== undefined) {
+    if (body.skipVersion !== null && typeof body.skipVersion !== 'string') {
+      throw new HttpError(400, 'skipVersion 必须为字符串或 null')
+    }
+    patch.skipVersion = body.skipVersion
+    hasAction = true
+  }
+
+  if (!hasAction) throw new HttpError(400, '请至少提供一项策略变更')
+  return { name, patch }
+}
+
 /**
  * 挂载全部路由。
  * @param rawCtx - 宿主上下文。
@@ -113,10 +164,11 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   // 请求阶段再访问会让整个请求以 400 收场（宿主只回一个空 400）。
   const port = ctx.webServer.port
 
-  /** 请求阶段出错时回 500，绝不让异常逃到宿主（宿主会把空响应写成 400）。 */
+  /** 请求阶段出错时回对应状态码（默认 500），绝不让异常逃到宿主（宿主会把空响应写成 400）。 */
   const fail = (res: ServerResponse, error: unknown): void => {
     if (res.headersSent) { res.destroy(); return }
-    sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+    const status = error instanceof HttpError ? error.status : 500
+    sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
   }
 
   /** 注册一个 GET 端点。 */
@@ -159,6 +211,7 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     snapshot: state.snapshot,
     config: state.config,
     history: markEffective(await deps.history(), deps.bootStartedAt),
+    policies: deps.policies !== undefined ? deps.policies() : {},
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
     build: BUILD_STAMP,
@@ -167,7 +220,9 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   post('update', async body => {
     const name = typeof body.name === 'string' ? body.name : ''
     if (name === '') return { ok: false, message: '缺少插件名' }
-    return await deps.update(name)
+    return body.confirmMajor === true
+      ? await deps.update(name, { confirmMajor: true })
+      : await deps.update(name)
   })
   post('update-all', async () => await deps.updateAll())
   post('rollback', async body => {
@@ -196,6 +251,12 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   post('config', async body => {
     deps.setConfig(body)
     return { ok: true, config: state.config }
+  })
+  post('policy', async body => {
+    const { name, patch } = parsePolicyRequest(body)
+    if (deps.updatePolicy === undefined) return { ok: false, message: '当前环境不支持策略配置' }
+    const policies = await deps.updatePolicy(name, patch)
+    return { ok: true, policies }
   })
   post('restart', async () => {
     if (deps.restartNow === undefined) return { ok: false, message: '当前环境不支持一键重启' }
