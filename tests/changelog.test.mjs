@@ -121,3 +121,147 @@ test('client/api fetchChangelog 在提供 from 时拼接 &from=...，为空时�
   assert.equal(urls[1], '/plugins/dsh-plugin-updater/changelog?name=demo&target=1.5.2')
   assert.equal(urls[2], '/plugins/dsh-plugin-updater/changelog?name=demo&target=1.5.2')
 })
+
+test('repoInfoFromPackage 同时提取 owner/repo 与 monorepo directory', async () => {
+  const { repoInfoFromPackage } = await import('../lib/test/infra/changelog.js')
+  assert.deepEqual(
+    repoInfoFromPackage({
+      repository: {
+        type: 'git',
+        url: 'git+https://github.com/org/mono.git',
+        directory: 'packages/plugin-a/',
+      },
+    }),
+    { repo: 'org/mono', directory: 'packages/plugin-a' },
+  )
+  assert.deepEqual(
+    repoInfoFromPackage({ homepage: 'https://github.com/foo/bar#readme' }),
+    { repo: 'foo/bar' },
+  )
+  assert.equal(repoInfoFromPackage({ homepage: 'https://example.com' }), null)
+})
+
+test('4 级多源降级：Tier 1 github-release 命中时标注 source=github-release', async () => {
+  const client = createChangelogClient({
+    registryOf: async () => 'https://registry.npmjs.org',
+    fetchText: async (url) => {
+      if (url.startsWith('https://registry.npmjs.org/')) {
+        return JSON.stringify({ repository: 'https://github.com/demo/repo.git' })
+      }
+      if (url === 'https://github.com/demo/repo/releases.atom') return SAMPLE_ATOM
+      return null
+    },
+  })
+  const res = await client.fetch('demo-pkg', '1.5.2', '1.5.0')
+  assert.equal(res.kind, 'releases')
+  assert.equal(res.source, 'github-release')
+  assert.deepEqual(res.releases.map(r => r.tag), ['v1.5.2', 'v1.5.1'])
+})
+
+test('4 级多源降级：Tier 2 repo-changelog 支持 monorepo directory 优先与 jsDelivr 镜像兜底', async () => {
+  const tried = []
+  const md = `## 2.1.0 - 2026-11-23\n\n- monorepo 新功能\n`
+  const client = createChangelogClient({
+    registryOf: async () => 'https://registry.npmjs.org',
+    fetchText: async (url) => {
+      tried.push(url)
+      if (url.startsWith('https://registry.npmjs.org/')) {
+        return JSON.stringify({
+          repository: { url: 'https://github.com/org/mono.git', directory: 'packages/my-plugin' },
+        })
+      }
+      // releases.atom 与 raw.githubusercontent.com 均失败
+      if (url === 'https://cdn.jsdelivr.net/gh/org/mono@HEAD/packages/my-plugin/CHANGELOG.md') {
+        return md
+      }
+      return null
+    },
+  })
+  const res = await client.fetch('my-plugin', '2.1.0', '2.0.0')
+  assert.equal(res.kind, 'releases')
+  assert.equal(res.source, 'repo-changelog')
+  assert.deepEqual(res.releases.map(r => r.tag), ['2.1.0'])
+  assert.ok(tried.includes('https://raw.githubusercontent.com/org/mono/HEAD/packages/my-plugin/CHANGELOG.md'))
+  assert.ok(tried.includes('https://raw.githubusercontent.com/org/mono/HEAD/CHANGELOG.md'))
+  assert.ok(tried.includes('https://cdn.jsdelivr.net/gh/org/mono@HEAD/packages/my-plugin/CHANGELOG.md'))
+})
+
+test('4 级多源降级：Tier 3 npm-cdn 在公共源启用（jsDelivr → unpkg），私有 registry 自动跳过', async () => {
+  const md = `## 3.0.0\n\n- 来自 unpkg 的更新说明\n`
+  const publicTried = []
+  const publicClient = createChangelogClient({
+    registryOf: async () => 'https://registry.npmmirror.com',
+    fetchText: async (url) => {
+      publicTried.push(url)
+      if (url === 'https://unpkg.com/@scope/pkg@3.0.0/CHANGELOG.md') return md
+      return null
+    },
+  })
+  const pubRes = await publicClient.fetch('@scope/pkg', '3.0.0', '2.9.0')
+  assert.equal(pubRes.kind, 'releases')
+  assert.equal(pubRes.source, 'npm-cdn')
+  assert.deepEqual(pubRes.releases.map(r => r.tag), ['3.0.0'])
+  assert.ok(publicTried.includes('https://cdn.jsdelivr.net/npm/@scope/pkg@3.0.0/CHANGELOG.md'))
+  assert.ok(publicTried.includes('https://unpkg.com/@scope/pkg@3.0.0/CHANGELOG.md'))
+
+  const privateTried = []
+  const privateClient = createChangelogClient({
+    registryOf: async () => 'https://npm.company.internal',
+    fetchText: async (url) => {
+      privateTried.push(url)
+      return null
+    },
+  })
+  const privRes = await privateClient.fetch('@scope/pkg', '3.0.0', '2.9.0')
+  assert.equal(privRes.kind, 'none')
+  assert.ok(
+    privateTried.every(u => !u.includes('cdn.jsdelivr.net/npm/') && !u.includes('unpkg.com/')),
+    '私有 registry 不得请求公共 npm CDN',
+  )
+})
+
+test('4 级多源降级：Tier 4 local-package 在网络/前三级失败时本地兜底，标注 source=local-package', async () => {
+  const localMd = `## 1.4.0\n\n- 本地包内 CHANGELOG 说明\n`
+  const client = createChangelogClient({
+    registryOf: async () => { throw new Error('offline') },
+    readLocalChangelog: async (pkg) => (pkg === 'local-only-pkg' ? localMd : null),
+    installedVersionOf: async () => '1.4.0',
+  })
+  const res = await client.fetch('local-only-pkg', '1.4.0', '1.3.0')
+  assert.equal(res.kind, 'releases')
+  assert.equal(res.source, 'local-package')
+  assert.deepEqual(res.releases.map(r => r.tag), ['1.4.0'])
+  assert.ok(res.releases[0].body.includes('本地包内 CHANGELOG 说明'))
+})
+
+test('Tier 2 repo-changelog 使用短超时并发探测 raw 候选路径并保持 directory 优先级', async () => {
+  const timeouts = []
+  let active = 0
+  let maxActive = 0
+  const client = createChangelogClient({
+    registryOf: async () => 'https://registry.npmjs.org',
+    fetchText: async (url, timeoutMs) => {
+      if (url.startsWith('https://registry.npmjs.org/')) {
+        return JSON.stringify({
+          repository: { url: 'https://github.com/org/mono.git', directory: 'packages/sub' },
+        })
+      }
+      if (url.startsWith('https://raw.githubusercontent.com/')) {
+        timeouts.push(timeoutMs)
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        await new Promise(resolve => setTimeout(resolve, 15))
+        active -= 1
+        if (url.endsWith('/packages/sub/CHANGELOG.md')) return '## 1.1.0\n\n- 子包优先\n'
+        if (url.endsWith('/CHANGELOG.md')) return '## 1.1.0\n\n- 根目录不应覆盖子包\n'
+      }
+      return null
+    },
+  })
+  const res = await client.fetch('sub-pkg', '1.1.0', '1.0.0')
+  assert.equal(res.kind, 'releases')
+  assert.equal(res.source, 'repo-changelog')
+  assert.ok(res.releases[0].body.includes('子包优先'))
+  assert.ok(maxActive >= 2, '多候选路径应并发探测，避免串行超时放大')
+  assert.ok(timeouts.length > 0 && timeouts.every(ms => ms <= 5000), 'repo-changelog 探测超时应收紧至 <= 5000ms')
+})

@@ -381,3 +381,51 @@ test('client/api updatePlugin 支持透传 confirmMajor 选项', async () => {
     globalThis.fetch = origFetch
   }
 })
+
+test('POST /policy 支持 stabilityDismissedAt 合法写入/清除，并对非法时间戳返回 400', async () => {
+  const { createMemoryPolicyStore, createPolicyRepository } = await import('../lib/test/domain/policy.js')
+  const policyRepo = createPolicyRepository(createMemoryPolicyStore())
+  await policyRepo.load()
+
+  const { routes } = mountWithSealedContext({
+    policies: () => policyRepo.all(),
+    updatePolicy: (name, patch) => policyRepo.update(name, patch),
+  })
+  const policyRoute = routes.get('/plugins/dsh-plugin-updater/policy')
+  assert.ok(policyRoute !== undefined, 'POST /policy 路由应已注册')
+
+  // 非法值返回 400
+  for (const bad of ['not-a-date', '12345', 123, true, {}]) {
+    const res400 = fakeRes()
+    await policyRoute.handler(
+      fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-flaky', stabilityDismissedAt: bad }),
+      res400,
+    )
+    assert.equal(res400.status, 400, `期望 400: ${JSON.stringify(bad)}`)
+  }
+
+  // 合法 ISO 时间戳写入成功并持久化
+  const iso = '2026-12-02T10:15:00.000Z'
+  const resSet = fakeRes()
+  await policyRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-flaky', stabilityDismissedAt: iso }),
+    resSet,
+  )
+  assert.equal(resSet.status, 200)
+  assert.deepEqual(JSON.parse(resSet.chunks.join('')), {
+    ok: true,
+    policies: { 'pkg-flaky': { stabilityDismissedAt: iso } },
+  })
+
+  // 传 null 清除忽略时间并移除空策略项
+  const resClear = fakeRes()
+  await policyRoute.handler(
+    fakePostJsonReq('/plugins/dsh-plugin-updater/policy', { name: 'pkg-flaky', stabilityDismissedAt: null }),
+    resClear,
+  )
+  assert.equal(resClear.status, 200)
+  assert.deepEqual(JSON.parse(resClear.chunks.join('')), {
+    ok: true,
+    policies: {},
+  })
+})
