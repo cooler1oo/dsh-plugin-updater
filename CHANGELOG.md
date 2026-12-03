@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- **M2：多源更新说明兜底、更新记录筛选导出与插件稳定性画像（#63–#66）**：
+  - **更新说明 4 级多源兜底与来源标注（#63）**：抽离纯解析器 `src/domain/changelog-parser.ts`（支持 Atom `releases.atom`、Keep a Changelog / Changesets / Conventional / Release Please / DSH / Setext 多格式 Markdown 状态机解析、严格 SemVer 2.0 `(from, to]` 区间过滤与 `MAX_RELEASE_BODY = 1000` 截断）；`src/infra/changelog.ts` 实现 4 级顺序降级（`github-release` → `repo-changelog`（支持 monorepo `directory` 与 jsDelivr 镜像）→ `npm-cdn`（公共源 jsDelivr → unpkg，私有 registry 自动跳过）→ `local-package`（经安全路径校验读取本机已安装包 `CHANGELOG.md`））；`GET /changelog` 透出 `source` 字段，前端实时日志展开时清晰标注来源
+  - **更新记录筛选、日期定位联动与脱敏导出（#64）**：将超长 `src/client/records.tsx` 拆分为 `pager.tsx`、`live-log.tsx`、`success-records.tsx`，筛选/脱敏/导出纯函数下沉至 `src/shared/history-export.ts`；实时日志支持按插件名与结果状态（全部 / 仅成功 / 仅失败 / 排队与跳过）筛选、日期定位基于筛选结果联动跳页，并提供一键导出 `.md` 报告；成功记录支持按插件名筛选；导出内容自动将 Windows / macOS / Linux 本机用户目录用户名脱敏为 `<USER>`
+  - **插件稳定性画像与脱敏综合诊断包（#65）**：新增共享纯模块 `src/shared/stability.ts` 与前端组件 `src/client/stability-panel.tsx`，基于近 30 天记录统计有效更新/成功/失败/回退与成功率（排除排队、跳过与回退操作本身），失败 ≥ 3 或回退 ≥ 1 触发低稳定性提示；`policies.json` 与 `POST /policy` 兼容扩展 `stabilityDismissedAt`（校验合法 ISO 时间戳，不影响受限策略列表与批量更新门控），支持一键「改为仅手动更新」或「忽略此建议」（后续出现更新异常自动复现）；诊断页新增一键导出脱敏综合诊断包（配置、策略、稳定性画像、历史摘要与运行日志）
+  - **端到端回归与文档收口（#66）**：`scripts/e2e-host.mjs` 接入真实多源 `createChangelogClient` 并扩展 `/e2e/seed-history` 支持多状态与自定义路径造数；`scripts/e2e-run.mjs` 扩充至 16/16 场景（新增多源更新说明、稳定性画像与忽略时间戳持久化、筛选与 `<USER>` 脱敏导出），单元测试增至 323 条（56 个源码文件 0 项架构违规）；同步全仓活跃文档与 `docs/功能池.md`
 - **M1：历史记录上限解耦、插件更新策略与大版本护栏（#57–#60）**：
   - **历史记录上限与保留期解耦（#57）**：解除写入时的 200 条硬截断，日常完全按配置保留期（7–365 天）清理，仅保留 `HISTORY_SAFETY_LIMIT = 5000` 条安全兜底上限防止磁盘无限膨胀；支持当日调小保留期即时裁剪且兼容旧版历史文件零迁移读取
   - **按插件更新策略全链路（#58）**：新增独立持久化文件 `policies.json`（不污染 `config.json`），支持按插件配置「仅手动更新（`manualOnly`）」「跳过当前版本（`skipVersion`）」与恢复默认（`reset`）；新增 `POST /policy`（总路由增至 13 条）并在 `GET /status` 透出 `policies`；自动巡查与「全部更新」跳过受限插件且不写刷屏跳过历史、不阻塞自动重启收口；出现更高版本或单条手动安装成功后自动清除 `skipVersion`；列表页新增策略快捷操作，设置页新增受限策略集中管理区
