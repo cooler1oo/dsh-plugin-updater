@@ -4,13 +4,15 @@
  * 负责顶层状态轮询、4 标签切换与操作编排，具体界面由子组件承接。
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { HistoryEntry, Snapshot, UpdaterConfig } from '../shared/types.ts'
+import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import type { HistoryEntry, Snapshot, UpdateOptions, UpdaterConfig } from '../shared/types.ts'
 import type { StatusResponse } from './api.ts'
 import {
-  fetchStatus, fetchLogs, updatePlugin, updateAll, refresh, patchConfig,
+  fetchStatus, fetchLogs, updatePlugin, updateAll, refresh, patchConfig, updatePolicy,
   restartHost, dismissRestart,
 } from './api.ts'
 import { DiagnosticsTab } from './diagnostics-tab.tsx'
+import { policyBusyKey } from './format.ts'
 import { UpdatesListTab } from './list-tab.tsx'
 import { OverviewTab } from './overview-tab.tsx'
 import { RestartCard } from './restart-card.tsx'
@@ -36,6 +38,7 @@ export function UpdaterPanel(): JSX.Element {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [config, setConfig] = useState<UpdaterConfig | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [policies, setPolicies] = useState<PluginPolicies>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
@@ -49,6 +52,7 @@ export function UpdaterPanel(): JSX.Element {
       setSnapshot(data.snapshot)
       setConfig(data.config)
       setHistory(data.history ?? [])
+      setPolicies(data.policies ?? {})
       setPending(data.pending ?? null)
       setRestart(data.restart ?? null)
       if (!preserveError) setError(null)
@@ -98,8 +102,8 @@ export function UpdaterPanel(): JSX.Element {
     } finally { setBusy(null) }
   }
 
-  const onUpdate = (name: string): Promise<void> => runAction(name, async () => {
-    const res = await updatePlugin(name)
+  const onUpdate = (name: string, opts?: UpdateOptions): Promise<void> => runAction(name, async () => {
+    const res = await updatePlugin(name, opts)
     if (!res.ok) { setError(res.message ?? '更新失败'); await load(true); return }
     if (res.message !== undefined && res.message !== '') showNotice(res.message)
     await load(false)
@@ -131,7 +135,7 @@ export function UpdaterPanel(): JSX.Element {
     try {
       const res = await refresh()
       setSnapshot(res.snapshot)
-      setError(null)
+      await load(false)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
@@ -148,6 +152,13 @@ export function UpdaterPanel(): JSX.Element {
       return null
     }
   }
+
+  const onUpdatePolicy = (name: string, patch: PolicyPatch): Promise<void> => runAction(policyBusyKey(name), async () => {
+    const res = await updatePolicy(name, patch)
+    if (!res.ok) { setError(res.message ?? '更新策略失败'); return }
+    setPolicies(res.policies ?? {})
+    showNotice(patch.reset === true ? `已恢复 ${name} 默认更新策略` : `已更新 ${name} 的更新策略`)
+  })
 
   if (error !== null && snapshot === null) {
     return <div className="upd-root upd-err">读取状态失败：{error}</div>
@@ -200,6 +211,7 @@ export function UpdaterPanel(): JSX.Element {
         <OverviewTab
           snapshot={snapshot}
           config={config}
+          policies={policies}
           history={history}
           busy={busy}
           onUpdateAll={onUpdateAll}
@@ -210,9 +222,11 @@ export function UpdaterPanel(): JSX.Element {
       {tab === 'list' ? (
         <UpdatesListTab
           items={items}
+          policies={policies}
           history={history}
           busy={busy}
           onUpdate={onUpdate}
+          onUpdatePolicy={onUpdatePolicy}
           onNotice={showNotice}
           onError={setError}
           onDone={async () => { await load(true) }}
@@ -220,7 +234,13 @@ export function UpdaterPanel(): JSX.Element {
       ) : null}
 
       {tab === 'config' && config !== null ? (
-        <SettingsTab config={config} onChange={onChange} />
+        <SettingsTab
+          config={config}
+          policies={policies}
+          busy={busy}
+          onChange={onChange}
+          onUpdatePolicy={onUpdatePolicy}
+        />
       ) : null}
 
       {tab === 'logs' ? (

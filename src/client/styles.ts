@@ -34,6 +34,8 @@ const CSS = `
 .upd-btn:hover { background:#16294a; border-color:#ff3d6e; }
 .upd-btn.primary { background:linear-gradient(135deg,#ff3d6e,#d92a55); border-color:transparent; color:#fff; font-weight:600; }
 .upd-btn.primary:hover { filter:brightness(1.1); }
+.upd-btn.warn { background:rgba(251,191,36,.16); border-color:rgba(251,191,36,.48); color:#fbbf24; font-weight:600; }
+.upd-btn.warn:hover { background:rgba(251,191,36,.26); border-color:#fbbf24; }
 .upd-btn:disabled { opacity:.45; cursor:default; }
 .upd-sec { font-size:10.5px; letter-spacing:.1em; color:#5d7396; margin:18px 0 8px; }
 .upd-muted { color:#5d7396; }

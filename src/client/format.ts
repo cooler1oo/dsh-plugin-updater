@@ -1,5 +1,5 @@
 /**
- * 时间显示：接口与磁盘里一律是 UTC ISO 字符串，这里统一转成本地时区。
+ * 时间显示与界面辅助：接口与磁盘里一律是 UTC ISO 字符串，这里统一转成本地时区。
  *
  * 只做显示层转换，存储格式不变；解析失败时原样返回，避免界面出现 Invalid Date。
  */
@@ -7,6 +7,11 @@
 /** 补两位。 */
 function pad(value: number): string {
   return String(value).padStart(2, '0')
+}
+
+/** 构造单插件策略操作的忙碌态标识键，避免在多组件中散落魔法前缀。 */
+export function policyBusyKey(name: string): string {
+  return `__policy__:${name}`
 }
 
 /** 把 UTC ISO 转成本地 `YYYY-MM-DD HH:mm`。 */

@@ -1,15 +1,25 @@
 /**
- * 设置页（基础 6 项 + 高级 4 项）。
+ * 设置页（基础 6 项 + 高级 4 项 + 插件更新策略集中管理）。
  */
 import { useEffect, useState } from 'react'
+import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import { hasRestrictedPolicy, normalizeVersionString } from '../shared/policy.ts'
 import type { UpdaterConfig } from '../shared/types.ts'
+import { policyBusyKey } from './format.ts'
 import { NumberField, SelectField, TextField, Toggle } from './form-controls.tsx'
 
 /** 设置标签页。 */
-export function SettingsTab({ config, onChange }: {
+export function SettingsTab({ config, policies, busy, onChange, onUpdatePolicy }: {
   config: UpdaterConfig
+  policies: PluginPolicies
+  busy: string | null
   onChange: (patch: Partial<UpdaterConfig>) => Promise<UpdaterConfig | null>
+  onUpdatePolicy: (name: string, patch: PolicyPatch) => Promise<void>
 }): JSX.Element {
+  const restricted = Object.entries(policies)
+    .filter(([, policy]) => hasRestrictedPolicy(policy))
+    .sort(([a], [b]) => a.localeCompare(b))
+
   return (
     <div>
       <div className="upd-sec">基础设置</div>
@@ -37,6 +47,34 @@ export function SettingsTab({ config, onChange }: {
         onChange={(v) => { void onChange({ hideWindowOnRestart: v }) }} />
       <Toggle label="异常时自动回退" hint="新版本无法加载时自动退回上一版本" value={config.autoRollback}
         onChange={(v) => { void onChange({ autoRollback: v }) }} />
+
+      <div className="upd-sec">插件更新策略（{restricted.length}）</div>
+      {restricted.length === 0 ? (
+        <div className="upd-muted">当前没有受限插件，全部插件均按默认规则更新</div>
+      ) : (
+        restricted.map(([pluginName, policy]) => {
+          const policyBusy = busy === policyBusyKey(pluginName)
+          const skipVersion = normalizeVersionString(policy.skipVersion)
+          return (
+            <div key={pluginName} className="upd-row">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                <span className="upd-name">{pluginName}</span>
+                {policy.manualOnly === true ? <span className="upd-badge warn">仅手动</span> : null}
+                {skipVersion !== '' ? (
+                  <span className="upd-badge idle">已跳过 v{skipVersion}</span>
+                ) : null}
+              </div>
+              <button
+                className="upd-btn"
+                disabled={policyBusy}
+                onClick={() => { void onUpdatePolicy(pluginName, { reset: true }) }}
+              >
+                {policyBusy ? '处理中…' : '恢复自动更新'}
+              </button>
+            </div>
+          )
+        })
+      )}
     </div>
   )
 }
