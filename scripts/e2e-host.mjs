@@ -20,6 +20,8 @@ const { createRunUpdate } = await import('../lib/test/app/update-flow.js')
 const { createDeferredStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/infra/deferred-store.js')
 const { createHistoryStore } = await import('../lib/test/infra/history-store.js')
 const { createHistoryRepository } = await import('../lib/test/domain/history.js')
+const { createPolicyStore } = await import('../lib/test/infra/policy-store.js')
+const { createPolicyRepository } = await import('../lib/test/domain/policy.js')
 const { createRollbackController } = await import('../lib/test/app/rollback.js')
 const { createDeferredQueue } = await import('../lib/test/domain/deferred.js')
 const { schedule } = await import('../lib/test/domain/restart-machine.js')
@@ -44,7 +46,7 @@ let boot = 'boot-A'
 let bootStartedAt = new Date(Date.now() - 60_000).toISOString()
 
 const installed = Object.fromEntries(NAMES.map((name) => [name, '1.0.0']))
-const targets = Object.fromEntries(NAMES.map((name) => [name, '2.0.0']))
+const targets = Object.fromEntries(NAMES.map((name) => [name, '1.1.0']))
 const configStore = new ConfigStore()
 const state = new UpdaterState(configStore.load({
   autoUpdate: false, preferDirect: true, allowRestart: true,
@@ -104,6 +106,8 @@ const pendingStore = createDeferredStore(PENDING_FILE)
 const restartStore = createDeferredStore(RESTART_FILE)
 const historyRepo = createHistoryRepository(createHistoryStore())
 await historyRepo.load()
+const policyRepo = createPolicyRepository(createPolicyStore())
+await policyRepo.load()
 
 const adapters = { market, pnpm, profile: profileFile, history: historyRepo }
 const deferredQueue = createDeferredQueue({
@@ -130,6 +134,7 @@ const coordinator = createDeferredCoordinator({
   stores: { pending: pendingStore, restart: restartStore },
   queue: deferredQueue,
   runUpdate,
+  onUpdateSucceeded: policyRepo.onUpdateSucceeded,
   bootStartedAt: () => bootStartedAt,
   log: (message) => { events.push('log:' + message) },
 })
@@ -138,6 +143,7 @@ const scheduler = createUpdateScheduler({
   state,
   market,
   history: historyRepo,
+  policies: policyRepo,
   coordinator,
   runUpdate,
   bootStartedAt: () => bootStartedAt,
@@ -183,10 +189,19 @@ function mountAll() {
       }
     },
     history: async () => historyRepo.entries,
+    policies: () => policyRepo.all(),
+    updatePolicy: (name, patch) => policyRepo.update(name, patch),
     stores: { pending: pendingStore, restart: restartStore },
     bootStartedAt,
     logs: async () => events,
-    setConfig: (patch) => { state.setConfig(configStore.patch(patch)) },
+    setConfig: (patch) => {
+      const prevRetention = state.config.historyRetentionDays
+      const next = configStore.patch(patch)
+      state.setConfig(next)
+      if (next.historyRetentionDays !== prevRetention) {
+        void scheduler.pruneIfDue()
+      }
+    },
   })
 }
 
@@ -225,6 +240,7 @@ const server = createServer((req, res) => {
         sessions,
         store: await restartStore.load(),
         history: await historyRepo.load(),
+        policies: policyRepo.all(),
         snapshot: state.snapshot,
       }))
       return
@@ -247,6 +263,33 @@ const server = createServer((req, res) => {
       }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ targets, snapshot: state.snapshot }))
+      return
+    }
+    if (url.pathname === '/e2e/seed-history') {
+      const total = Math.max(1, Number(url.searchParams.get('count') ?? '210') || 210)
+      const tailAppend = Math.min(5, total)
+      const bulkCount = total - tailAppend
+      const now = Date.now()
+      const makeSeedEntry = (idx) => ({
+        name: 'pkg-seed',
+        from: `1.0.${idx}`,
+        to: `1.0.${idx + 1}`,
+        result: 'succeeded',
+        status: 'succeeded',
+        trigger: 'auto',
+        finishedAt: new Date(now - (total - idx) * 1000).toISOString(),
+        note: 'e2e 历史记录种子',
+      })
+      if (bulkCount > 0) {
+        const bulk = []
+        for (let i = bulkCount - 1; i >= 0; i -= 1) bulk.push(makeSeedEntry(i))
+        await historyRepo.replace([...bulk, ...historyRepo.entries])
+      }
+      for (let i = bulkCount; i < total; i += 1) {
+        await historyRepo.append(makeSeedEntry(i))
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ total: historyRepo.entries.length }))
       return
     }
     if (url.pathname === '/e2e/tick') {

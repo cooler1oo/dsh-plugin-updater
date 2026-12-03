@@ -34,6 +34,20 @@ export interface UpdateSnapshot {
 /** 向后兼容别名：等同于 UpdateSnapshot。 */
 export type Snapshot = UpdateSnapshot
 
+/** 单条手动更新的附加选项。 */
+export interface UpdateOptions {
+  /** 用户已二次确认跨大版本升级。 */
+  confirmMajor?: boolean
+}
+
+/** 单条手动更新的基础返回结构。 */
+export interface UpdateResult {
+  ok: boolean
+  message?: string
+  halted?: boolean
+  requiresMajorConfirm?: boolean
+}
+
 /** 失败后该做什么。 */
 export type FailureAction = 'retry' | 'restart' | 'reinstall' | 'abandon'
 

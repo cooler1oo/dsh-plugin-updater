@@ -1,14 +1,17 @@
 /**
- * 更新记录领域模块：保留期清理、重启改口、孤儿认领与有状态仓库。
+ * 更新记录领域模块：保留期清理、安全兜底上限、重启改口、孤儿认领与有状态仓库。
  *
- * 所有更新记录的读写、200 条上限、保留期清理、重启后「已生效」改口与
- * 回退打标都收拢在 HistoryRepository 内，保证内存与持久化存储永远是同一份事实。
+ * 所有更新记录的读写、按保留期清理、5000 条安全兜底上限（HISTORY_SAFETY_LIMIT）、
+ * 重启后「已生效」改口与回退打标都收拢在 HistoryRepository 内，保证内存与持久化存储永远是同一份事实。
  */
 import type { HistoryEntry, Trigger } from '../shared/types.ts'
 import { statusOf } from './failure.ts'
 
 export type { HistoryEntry, Trigger }
 export { statusOf }
+
+/** 更新记录安全兜底上限：日常按保留期清理，仅在超过此上限时丢弃最旧记录防止无限膨胀。 */
+export const HISTORY_SAFETY_LIMIT = 5000
 
 /** 注入点：把历史存储换掉，测试用内存实现或临时目录磁盘实现。 */
 export interface HistoryStore {
@@ -31,8 +34,12 @@ export function pruneHistory<T extends { finishedAt: string }>(entries: T[], now
   })
 }
 
-/** 追加一条记录并保留最近 N 条。 */
-export async function appendEntry(store: HistoryStore, entry: HistoryEntry, limit = 200): Promise<HistoryEntry[]> {
+/** 追加一条记录并保留最近 N 条（默认按 HISTORY_SAFETY_LIMIT 安全兜底）。 */
+export async function appendEntry(
+  store: HistoryStore,
+  entry: HistoryEntry,
+  limit = HISTORY_SAFETY_LIMIT,
+): Promise<HistoryEntry[]> {
   const entries = await store.load()
   const next = [entry, ...entries].slice(0, limit)
   await store.save(next)
@@ -111,7 +118,7 @@ export interface HistoryRepository {
   replace(entries: HistoryEntry[]): Promise<void>
   /** 将指定成功记录标记为已回退并落盘。 */
   markRolledBack(target: HistoryEntry, to: string, finishedAt: string): Promise<HistoryEntry[]>
-  /** 按保留期每日清理一次超期记录；返回删除条数。 */
+  /** 按保留期每日清理一次超期记录（当日调小保留期时按新天数重新裁剪）；返回删除条数。 */
   pruneIfDue(retentionDays: number, now?: Date): Promise<number>
   /** 把早于 bootStartedAt 的「重启后生效」改口为「已生效」并落盘；返回是否有变更。 */
   markEffective(bootStartedAt: string): Promise<boolean>
@@ -128,6 +135,7 @@ export interface HistoryRepository {
 export function createHistoryRepository(store: HistoryStore): HistoryRepository {
   let cache: HistoryEntry[] = []
   let prunedDay = ''
+  let prunedRetentionDays: number | null = null
 
   return {
     get entries(): HistoryEntry[] {
@@ -137,7 +145,7 @@ export function createHistoryRepository(store: HistoryStore): HistoryRepository 
       cache = await store.load()
       return cache
     },
-    async append(entry: HistoryEntry, limit = 200): Promise<HistoryEntry[]> {
+    async append(entry: HistoryEntry, limit = HISTORY_SAFETY_LIMIT): Promise<HistoryEntry[]> {
       cache = await appendEntry(store, entry, limit)
       return cache
     },
@@ -153,7 +161,7 @@ export function createHistoryRepository(store: HistoryStore): HistoryRepository 
     },
     async pruneIfDue(retentionDays: number, now: Date = new Date()): Promise<number> {
       const day = now.toDateString()
-      if (prunedDay === day) return 0
+      if (prunedDay === day && prunedRetentionDays !== null && retentionDays >= prunedRetentionDays) return 0
       const loaded = await store.load()
       const kept = pruneHistory(loaded, now, retentionDays)
       const removed = loaded.length - kept.length
@@ -162,6 +170,7 @@ export function createHistoryRepository(store: HistoryStore): HistoryRepository 
       }
       cache = kept
       prunedDay = day
+      prunedRetentionDays = retentionDays
       return removed
     },
     async markEffective(bootStartedAt: string): Promise<boolean> {

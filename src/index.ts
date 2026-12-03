@@ -1,13 +1,14 @@
 /**
  * 插件更新台 —— host 侧入口。
  *
- * 纯 Cordis 装配层：把配置、检测、更新编排、排队/重启协调、调度器、回退与路由接在一起。
+ * 纯 Cordis 装配层：把配置、策略、检测、更新编排、排队/重启协调、调度器、回退与路由接在一起。
  * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { UpdaterConfig } from './shared/types.ts'
 import { createDeferredQueue } from './domain/deferred.ts'
 import { createHistoryRepository } from './domain/history.ts'
+import { createPolicyRepository } from './domain/policy.ts'
 import { schedule } from './domain/restart-machine.ts'
 import { UpdaterState } from './domain/state.ts'
 import { createChangelogClient } from './infra/changelog.ts'
@@ -16,6 +17,7 @@ import { createDeferredStore, PENDING_FILE, RESTART_FILE } from './infra/deferre
 import { createHistoryStore } from './infra/history-store.ts'
 import { logError, logInfo, readLogTail } from './infra/log.ts'
 import { setMarketPort } from './infra/market.ts'
+import { createPolicyStore } from './infra/policy-store.ts'
 import { readRegistry } from './infra/pnpm-update.ts'
 import { createAdapters } from './app/adapters.ts'
 import { createDeferredCoordinator } from './app/deferred-coordinator.ts'
@@ -38,6 +40,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const configStore = new ConfigStore()
   const state = new UpdaterState(configStore.load(config))
   const historyRepo = createHistoryRepository(createHistoryStore())
+  const policyRepo = createPolicyRepository(createPolicyStore())
   const adapters = { ...createAdapters(), history: historyRepo }
   const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
   const changelog = createChangelogClient({ registryOf: readRegistry })
@@ -65,6 +68,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     stores: { pending: pendingStore, restart: restartStore },
     queue: deferredQueue,
     runUpdate,
+    onUpdateSucceeded: policyRepo.onUpdateSucceeded,
     bootStartedAt: () => bootStartedAt,
     log: logInfo,
     onError: logError,
@@ -74,6 +78,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     state,
     market: adapters.market,
     history: historyRepo,
+    policies: policyRepo,
     coordinator,
     runUpdate,
     bootStartedAt: () => bootStartedAt,
@@ -100,15 +105,21 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         rollbackVersions: (pkgName) => rollback.options(pkgName),
         changelog: async (pkgName, target, from) => await changelog.fetch(pkgName, target, from),
         history: async () => historyRepo.entries,
+        policies: () => policyRepo.all(),
+        updatePolicy: (pkgName, patch) => policyRepo.update(pkgName, patch),
         stores: { pending: pendingStore, restart: restartStore },
         bootStartedAt,
         logs: async () => readLogTail(200),
         setConfig: (patch) => {
           const prevInterval = state.config.checkIntervalSeconds
+          const prevRetention = state.config.historyRetentionDays
           const next = configStore.patch(patch)
           state.setConfig(next)
           if (next.checkIntervalSeconds !== prevInterval && rescheduleTick !== null) {
             rescheduleTick()
+          }
+          if (next.historyRetentionDays !== prevRetention) {
+            void scheduler.pruneIfDue()
           }
         },
       })
@@ -133,6 +144,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     rescheduleTick = scheduleNext
 
     void (async () => {
+      try {
+        await policyRepo.load()
+      } catch (error) {
+        logError('load-policy', error)
+      }
       try {
         await historyRepo.load()
         await scheduler.markEffectiveNow()

@@ -18,6 +18,7 @@ import {
   drainProbe,
   formatRestartItems,
   progress,
+  restartItemsOf,
   restartModeOf,
   verdict,
 } from '../domain/deferred.ts'
@@ -145,6 +146,8 @@ export interface DeferredCoordinatorDeps {
   queue?: DeferredQueue
   /** 跨重启续做单包更新的窄回调；构造即传入，彻底取代滞后绑定。 */
   runUpdate: DeferredRunUpdate
+  /** 跨重启或市场排队收尾成功后的窄回调（默认无操作以兼容旧测试）。 */
+  onUpdateSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
   bootStartedAt: () => string
   log: (message: string) => void
   onError?: (where: string, error: unknown) => void
@@ -174,6 +177,14 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
   const reportError = deps.onError ?? ((where: string, err: unknown) => {
     log(`${where}: ${err instanceof Error ? err.message : String(err)}`)
   })
+  const notifySucceeded = async (name: string, installedVersion?: string | null): Promise<void> => {
+    if (deps.onUpdateSucceeded === undefined) return
+    try {
+      await deps.onUpdateSucceeded(name, installedVersion)
+    } catch (error) {
+      reportError('onUpdateSucceeded', error)
+    }
+  }
 
   const queue: DeferredQueue = deps.queue ?? createDeferredQueue({
     drain: stores.pending,
@@ -240,6 +251,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       }
       await settleDeferred(history, pending, decision)
       await stores.pending.clear()
+      if (decision.kind === 'succeeded') {
+        await notifySucceeded(pending.packageName, decision.to)
+      }
       log(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
       return true
     } catch (error) {
@@ -275,6 +289,11 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       }
 
       const settled = await resume(stores.restart, buildActions())
+      if (settled === null || settled.phase === 'converged') {
+        for (const item of restartItemsOf(saved)) {
+          await notifySucceeded(item.packageName, item.target)
+        }
+      }
       logSettled(saved, settled)
     } finally {
       advancing = false
