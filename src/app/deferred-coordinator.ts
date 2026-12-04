@@ -6,6 +6,7 @@
  * 不依赖 update-flow：跨重启续做通过构造参数中的窄回调注入，构造即可用。
  */
 import { findUnresolvedFailures } from '../shared/alerts.ts'
+import { compareSemver } from '../shared/policy.ts'
 import type {
   DeferredState,
   HistoryEntry,
@@ -27,7 +28,7 @@ import type { HistoryRepository } from '../domain/history.ts'
 import type { MachineActions } from '../domain/restart-machine.ts'
 import { resume, schedule } from '../domain/restart-machine.ts'
 import type { UpdaterState } from '../domain/state.ts'
-import type { HostActionOptions } from '../infra/host-actions.ts'
+import type { HostActionOptions, HostLifecycleActions } from '../infra/host-actions.ts'
 import type { RepairPnpmPort, RepairProfilePort } from './repair.ts'
 import { repairRemoved } from './repair.ts'
 import { toHistoryEntry } from './updater.ts'
@@ -59,7 +60,7 @@ export interface DeferredMarketPort extends DrainMarketPort {
 /** 协调器所需的 profile 窄端口。 */
 export interface DeferredProfilePort extends RepairProfilePort {
   /** 重启链路需要的宿主动作（含启用插件）。 */
-  hostActions(options?: HostActionOptions): MachineActions
+  hostActions(options?: HostActionOptions): HostLifecycleActions
 }
 
 /** 排队收尾结算所需的历史写入窄端口。 */
@@ -90,58 +91,61 @@ export interface SettleDrainItemDeps {
   label?: string
 }
 
-/**
- * 市场排队（drain）单条结算的单一权威入口：
- * 失败补装 → 写入更新记录 → 清理排队待办 → 成功时触发收口回调 → 写日志。
- * 供后台定时收尾与单插件更新编排的排队守卫共同调用，避免双写漂移。
- */
+/** 判定已装版本是否已满足目标版本：target 为空或 SemVer 上 target <= installed 时满足，非法 SemVer 回退精确等值。 */
+export function isTargetSatisfied(target: string | null, installed: string): boolean {
+  if (target === null) return true
+  const cmp = compareSemver(target, installed)
+  return cmp === null ? target === installed : cmp <= 0
+}
+
+/** 排队结算成功后同步对账内存快照：目标已满足则移除，已有更高目标则原地刷新已装版本。 */
+export function reconcileSnapshotAfterDrain(
+  state: Pick<UpdaterState, 'snapshot' | 'setSnapshot'>,
+  packageName: string,
+  installedVersion: string,
+): void {
+  const items = state.snapshot.items
+  if (!items.some((entry) => entry.name === packageName)) return
+  const nextItems = items.flatMap((entry) => {
+    if (entry.name !== packageName) return [entry]
+    if (isTargetSatisfied(entry.target, installedVersion)) return []
+    return [{ ...entry, installed: installedVersion }]
+  })
+  state.setSnapshot({ ...state.snapshot, items: nextItems })
+}
+
+function buildSettledEntry(
+  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
+  decision: SettledVerdict,
+  trigger: Trigger,
+): HistoryEntry {
+  const finishedAt = new Date().toISOString()
+  const from = pending.from ?? ''
+  const outcome: UpdateOutcome = decision.kind === 'succeeded'
+    ? { name: pending.packageName, from, to: decision.to, result: 'succeeded', finishedAt }
+    : { name: pending.packageName, from, to: pending.target, result: 'failed', finishedAt, failure: { code: decision.code, message: decision.message } }
+  return toHistoryEntry(outcome, trigger)
+}
+
+/** 市场排队单条结算的单一权威入口：失败补装 → 写历史 → 清待办 → 成功收口回调 → 写日志，返回实际落盘记录。 */
 export async function settleDrainItem(
   deps: SettleDrainItemDeps,
   pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
   decision: SettledVerdict,
   trigger: Trigger = 'auto',
-): Promise<void> {
+): Promise<HistoryEntry> {
   if (decision.kind === 'failed') {
     await repairRemoved(deps.adapters, pending.packageName, pending.from ?? '', deps.log)
   }
-  await settleDeferred(deps.history, pending, decision, trigger)
+  const entry = buildSettledEntry(pending, decision, trigger)
+  await deps.history.append(entry)
   await deps.clear()
   if (decision.kind === 'succeeded' && deps.onSucceeded !== undefined) {
     await deps.onSucceeded(pending.packageName, decision.to)
   }
   const suffix = deps.label === undefined ? '' : `（${deps.label}）`
   deps.log(`排队更新收尾${suffix} ${pending.packageName}：${decision.kind}`)
-}
-
-/**
- * 排队收尾：把一次延迟更新的判定写成历史。
- *
- * 与 update-flow 共用 toHistoryEntry，控制台读到的记录与返回值是同一种。
- * @param history - 只要历史追加窄端口。
- * @param pending - 落盘的排队登记事实。
- * @param decision - verdict 给出的判定（继续/等待由调用方先挡掉）。
- * @param trigger - 谁触发的。
- * @returns 新的完整历史。
- */
-export async function settleDeferred(
-  history: SettleHistoryPort,
-  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
-  decision: SettledVerdict,
-  trigger: Trigger = 'auto',
-): Promise<HistoryEntry[]> {
-  const finishedAt = new Date().toISOString()
-  const from = pending.from ?? ''
-  const outcome: UpdateOutcome = decision.kind === 'succeeded'
-    ? { name: pending.packageName, from, to: decision.to, result: 'succeeded', finishedAt }
-    : {
-        name: pending.packageName,
-        from,
-        to: pending.target,
-        result: 'failed',
-        finishedAt,
-        failure: { code: decision.code, message: decision.message },
-      }
-  return await history.append(toHistoryEntry(outcome, trigger))
+  return entry
 }
 
 /**
@@ -254,7 +258,16 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     }),
     runUpdate: async (name: string, target: string) => {
       const inSnapshot = (): boolean => state.snapshot.items.some((item) => item.name === name)
-      if (!inSnapshot()) state.setSnapshot(await adapters.market.detect())
+      let detectError: string | null = null
+      if (!inSnapshot()) {
+        const fresh = await adapters.market.detect()
+        detectError = typeof fresh.error === 'string' && fresh.error !== '' ? fresh.error : null
+        if (detectError === null) {
+          state.setSnapshot(fresh)
+        } else {
+          log(`跨重启续做检测失败 ${name}：${detectError}`)
+        }
+      }
       if (!inSnapshot()) {
         const installed = (await adapters.market.installedVersions())?.[name] ?? null
         if (installed !== null && installed === target) {
@@ -276,6 +289,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
             }, 'restart-resume'))
           }
           return { ok: true, message: '重启后已由市场装好' }
+        }
+        if (detectError !== null) {
+          return { ok: false, message: `检测失败：${detectError}` }
         }
       }
       const result = await runUpdate(name, 'restart-resume')
@@ -315,6 +331,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         pending,
         decision,
       )
+      if (decision.kind === 'succeeded') {
+        reconcileSnapshotAfterDrain(state, pending.packageName, decision.to)
+      }
       return true
     } catch (error) {
       reportError('settleDrain', error)

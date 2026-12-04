@@ -48,7 +48,7 @@ export interface AlertBridge {
   dismissToast(): void
   requestTab(tab: PanelTabTarget): void
   consumePendingTab(): PanelTabTarget | null
-  refreshStatus(fetcher: () => Promise<StatusResponse>): Promise<StatusResponse>
+  refreshStatus(fetcher: () => Promise<StatusResponse>, options?: { force?: boolean }): Promise<StatusResponse>
   ensurePolling(fetcher: () => Promise<StatusResponse>, intervalMs?: number): () => void
 }
 
@@ -113,6 +113,7 @@ export function createAlertBridge(options?: {
   let pollRefs = 0
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let inflight: Promise<StatusResponse> | null = null
+  let generation = 0
 
   const emit = (): void => {
     for (const listener of listeners) listener()
@@ -124,6 +125,8 @@ export function createAlertBridge(options?: {
   }
 
   const onStatus = (status: StatusResponse, nowMs: number = now()): void => {
+    generation += 1
+    inflight = null
     const summary = summarizeAlerts({
       health: status.health ?? null,
       history: status.history ?? [],
@@ -230,11 +233,19 @@ export function createAlertBridge(options?: {
     return tab
   }
 
-  const refreshStatus = (fetcher: () => Promise<StatusResponse>): Promise<StatusResponse> => {
-    if (inflight !== null) return inflight
+  const refreshStatus = (
+    fetcher: () => Promise<StatusResponse>,
+    options?: { force?: boolean },
+  ): Promise<StatusResponse> => {
+    const force = options?.force === true
+    if (!force && inflight !== null) return inflight
+    if (force) generation += 1
+    const startGen = generation
     const req = fetcher().then((data) => {
-      onStatus(data)
-      return data
+      if (generation === startGen) {
+        onStatus(data)
+      }
+      return snapshot.status ?? data
     })
     inflight = req
     void req.finally(() => {

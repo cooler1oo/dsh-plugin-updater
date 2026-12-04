@@ -13,7 +13,7 @@ import { logInfo } from '../infra/log.ts'
 import type { ConfigFile } from '../infra/profile-file.ts'
 import { applyExemption } from '../infra/profile-file.ts'
 import type { DrainMarketPort, SettleHistoryPort } from './deferred-coordinator.ts'
-import { drainDecision, settleDrainItem } from './deferred-coordinator.ts'
+import { drainDecision, isTargetSatisfied, reconcileSnapshotAfterDrain, settleDrainItem } from './deferred-coordinator.ts'
 import type { RepairPnpmPort, RepairProfilePort } from './repair.ts'
 import { repairRemoved } from './repair.ts'
 import type { RollbackController } from './rollback.ts'
@@ -109,7 +109,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
 
   return async (name, trigger = 'manual') => {
     const startedAt = Date.now()
-    const item = state.snapshot.items.find(entry => entry.name === name)
+    let item = state.snapshot.items.find(entry => entry.name === name)
     if (item === undefined) {
       const outcome: UpdateOutcome = { name, from: '', to: '', result: 'skipped', finishedAt: new Date().toISOString() }
       return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, message: '该插件不在可更新列表中' }
@@ -130,7 +130,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, halted: true, message }
       }
       // 判定已经落地：复用延迟协调器的单一权威结算入口（补装、写历史、清待办、成功收口回调），再放行本轮。
-      await settleDrainItem(
+      const settledEntry = await settleDrainItem(
         {
           adapters: { profile, pnpm },
           history,
@@ -150,6 +150,19 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         queued,
         decision,
       )
+      if (decision.kind === 'succeeded') {
+        reconcileSnapshotAfterDrain(state, queued.packageName, decision.to)
+        if (queued.packageName === name) {
+          if (isTargetSatisfied(item.target, decision.to)) {
+            return {
+              ...settledEntry,
+              ok: true,
+              message: '排队中的更新已由市场完成',
+            }
+          }
+          item = { ...item, installed: decision.to }
+        }
+      }
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会

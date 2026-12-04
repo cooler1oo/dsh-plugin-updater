@@ -40,7 +40,7 @@
 - `src/index.ts`：Cordis 插件纯装配入口，组装四层依赖、挂载路由与定时巡查。
 - `src/client/`（React 四标签前端，仅允许依赖 `src/shared/`）：`index.tsx`、`view.tsx`、`alert-bridge.ts`、`alert-ui.tsx`、`health-panel.tsx`、`overview-tab.tsx`、`list-tab.tsx`、`diagnostics-tab.tsx`、`stability-panel.tsx`、`settings-tab.tsx`、`form-controls.tsx`、`pager.tsx`、`live-log.tsx`、`success-records.tsx`、`restart-card.tsx`、`api.ts`、`format.ts`、`styles.ts`、`dsh-shims.d.ts`。
 - `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单（68 个源码文件 0 违规）。
-- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler`、`createChangelogClient` 与真实 `createAlertBridge` 的自动化端到端测试宿主与 21 项全链路校验（368 条单元测试 + 16 条路由冒烟 + 21/21 E2E）。
+- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler`、`createChangelogClient` 与真实 `createAlertBridge` 的自动化端到端测试宿主与 21 项全链路校验（386 条单元测试 + 16 条路由冒烟 + 21/21 E2E）。
 
 ## 关键技术依据（查证过）
 

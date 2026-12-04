@@ -14,6 +14,9 @@ const run = promisify(execFile)
 /** Windows 上 DSH 主进程的可执行文件名。 */
 const HOST_EXE = 'DeepSeek Harness.exe'
 
+/** 宿主生命周期动作子集（不含 runUpdate，由应用层协调器在接缝处组装）。 */
+export type HostLifecycleActions = Omit<MachineActions, 'runUpdate'>
+
 /** 宿主动作的运行时配置读取器。 */
 export interface HostActionOptions {
   /** 是否仅在无活跃会话时重启；默认 true。 */
@@ -65,30 +68,6 @@ export function buildRelaunchCommand(pid: string, exePath: string, hideWindow: b
   ].join('; ')
 }
 
-/** 调用市场更新接口。 */
-async function startUpdate(name: string): Promise<{ ok: boolean; message?: string }> {
-  const res = await fetch(`${baseUrl()}/dsh-market/api/v1/updates`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ packageName: name, busyPolicy: 'drain' }),
-    signal: AbortSignal.timeout(30000),
-  })
-  const body = await res.json().catch(() => null) as {
-    error?: string
-    operation?: { state?: string; failure?: { message?: string } }
-    failure?: { message?: string }
-  } | null
-  if (!res.ok) return { ok: false, message: body?.error ?? `HTTP ${res.status}` }
-  // 200 不等于装好：市场可能只是排进队列或直接拒绝，续跑链路不能当成成功。
-  const failure = body?.operation?.failure ?? body?.failure
-  if (failure?.message !== undefined) return { ok: false, message: failure.message }
-  const state = body?.operation?.state ?? ''
-  if (state === 'deferred' || state === 'failed' || state === 'rejected') {
-    return { ok: false, message: `市场未执行（${state}）` }
-  }
-  return { ok: true }
-}
-
 /**
  * 启用或停用插件。
  * @param name - 插件名。
@@ -109,8 +88,8 @@ export async function setPluginEnabled(name: string, enabled: boolean): Promise<
   return { ok: true }
 }
 
-/** 构造真实动作集合。 */
-export function createHostActions(options: HostActionOptions = {}): MachineActions {
+/** 构造宿主生命周期动作集合（不含 runUpdate）。 */
+export function createHostActions(options: HostActionOptions = {}): HostLifecycleActions {
   let targetHost: { pid: string; exePath: string } | null = null
   return {
     currentBoot: readBoot,
@@ -134,7 +113,6 @@ export function createHostActions(options: HostActionOptions = {}): MachineActio
       })
       child.unref()
     },
-    runUpdate: (name) => startUpdate(name),
     enablePlugin: (name) => setPluginEnabled(name, true),
   }
 }

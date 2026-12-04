@@ -7,9 +7,8 @@
 import type { HistoryEntry, Snapshot, UpdateItem, UpdateOutcome } from '../shared/types.ts'
 import type { HistoryRepository } from '../domain/history.ts'
 import { createHistoryRepository } from '../domain/history.ts'
-import type { MachineActions } from '../domain/restart-machine.ts'
 import { createHistoryStore } from '../infra/history-store.ts'
-import type { HostActionOptions } from '../infra/host-actions.ts'
+import type { HostActionOptions, HostLifecycleActions } from '../infra/host-actions.ts'
 import { createHostActions, setPluginEnabled } from '../infra/host-actions.ts'
 import {
   createMarketClient,
@@ -83,7 +82,7 @@ export interface ProfileAdapter {
   /** 停用插件。 */
   disablePlugin(name: string): Promise<{ ok: boolean; message?: string }>
   /** 重启链路需要的宿主动作（含启用插件）。 */
-  hostActions(options?: HostActionOptions): MachineActions
+  hostActions(options?: HostActionOptions): HostLifecycleActions
 }
 
 /** 更新历史。 */
@@ -141,7 +140,7 @@ function createProfileAdapter(): ProfileAdapter {
     readBundles,
     readDependencies,
     readDependency,
-    readInstalledVersion,
+    readInstalledVersion: (name) => readInstalledVersion(name),
     hasPackage,
     restoreBundles,
     enablePlugin: (name) => setPluginEnabled(name, true),

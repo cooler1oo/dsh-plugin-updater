@@ -183,47 +183,64 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   ctx.effect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
+    let pendingTimer: ReturnType<typeof setInterval> | null = null
     let disposed = false
     const scheduleNext = (): void => {
       if (disposed) return
       if (timer !== null) clearTimeout(timer)
       timer = setTimeout(() => { void scheduler.tick().finally(scheduleNext) }, Math.max(10, state.config.checkIntervalSeconds) * 1000)
     }
-    rescheduleTick = scheduleNext
+    const startPendingTimer = (): void => {
+      if (disposed || pendingTimer !== null) return
+      pendingTimer = setInterval(() => { if (!disposed) void scheduler.settleDrain() }, 60_000)
+    }
 
     void (async () => {
       await snoozeLoaded
+      if (disposed) return
       try {
         await policyRepo.load()
       } catch (error) {
         logError('load-policy', error)
       }
+      if (disposed) return
       try {
         await historyRepo.load()
+        if (disposed) return
         await scheduler.markEffectiveNow()
       } catch (error) {
         logError('load-history', error)
       }
+      if (disposed) return
       await scheduler.pruneIfDue()
+      if (disposed) return
       await adapters.market.waitReady()
+      if (disposed) return
       try {
         await scheduler.resumeRestartOnBoot()
       } catch (error) {
         logError('restart-resume', error)
       }
+      if (disposed) return
       await scheduler.tick()
+      if (disposed) return
+      rescheduleTick = scheduleNext
       scheduleNext()
+      startPendingTimer()
     })().catch((error: unknown) => {
       logError('boot-tick', error)
-      scheduleNext()
+      if (!disposed) {
+        rescheduleTick = scheduleNext
+        scheduleNext()
+        startPendingTimer()
+      }
     })
 
-    const pendingTimer = setInterval(() => { void scheduler.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null
       if (timer !== null) clearTimeout(timer)
-      clearInterval(pendingTimer)
+      if (pendingTimer !== null) clearInterval(pendingTimer)
     }
   }, 'dsh-plugin-updater: scheduler')
 }

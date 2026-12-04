@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { profileDir, SAFE_PACKAGE_NAME, safePackageDir, setDependency } from './profile-file.ts'
+import { profileDir, readInstalledVersion, SAFE_PACKAGE_NAME, safePackageDir, setDependency } from './profile-file.ts'
 
 
 /**
@@ -43,18 +43,6 @@ function run(command: string, args: string[], cwd: string, timeoutMs: number): P
     child.on('error', (error) => { output += String(error); finish(-1) })
     child.on('close', (code) => { finish(code ?? -1) })
   })
-}
-
-/** 读 node_modules 里某个包实际装着的版本；读不到返回 null。 */
-function installedVersion(dir: string, name: string): string | null {
-  const pkgDir = safePackageDir(dir, name)
-  if (pkgDir === null) return null
-  try {
-    const parsed = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as { version?: unknown }
-    return typeof parsed.version === 'string' ? parsed.version : null
-  } catch {
-    return null
-  }
 }
 
 /** 允许的包名与版本字符：正常 npm 包不会用到其它符号。 */
@@ -106,11 +94,6 @@ export function tarballUrl(name: string, version: string, registry: string): str
   return `${registry.replace(/\/+$/, '')}/${name}/-/${base}-${version}.tgz`
 }
 
-/** 把目标包的版本写回 profile 的 package.json 依赖表。 */
-export function writePackageDep(name: string, version: string): boolean {
-  return setDependency(name, version)
-}
-
 /** 带超时的 tarball 下载。 */
 async function downloadTarball(url: string, timeoutMs = 60_000): Promise<ArrayBuffer> {
   const controller = new AbortController()
@@ -143,7 +126,7 @@ export async function directUpdate(
   }
   const dest = safePackageDir(dir, name)
   if (dest === null) return { ok: false, detail: `包目录超出安全边界：${name}` }
-  if (options.clean !== true && installedVersion(dir, name) === target) {
+  if (options.clean !== true && readInstalledVersion(name, dir) === target) {
     return { ok: true, detail: `${name}@${target} 已是目标版本` }
   }
   const url = tarballUrl(name, target, await readRegistry())
@@ -178,18 +161,13 @@ export async function directUpdate(
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
-  const installed = installedVersion(dir, name)
+  const installed = readInstalledVersion(name, dir)
   if (installed !== target) return { ok: false, detail: `装完是 ${installed ?? '未知版本'}，不是 ${target}` }
-  const depSaved = writePackageDep(name, target)
+  const depSaved = setDependency(name, target)
   const lock = await run('pnpm', ['install', '--lockfile-only', '--reporter=append-only'], dir, 120_000)
   const notes: string[] = []
   if (!depSaved) notes.push('package.json 依赖行未写回')
   if (lock.code !== 0) notes.push(`lockfile 未刷新（退出码 ${lock.code}）`)
   const suffix = notes.length === 0 ? '' : `；${notes.join('，')}`
   return { ok: true, detail: `${name}@${target} 已${options.clean === true ? '清理并重新' : '覆盖'}安装，重启 DSH 后生效${suffix}` }
-}
-
-/** 清理损坏残留目录后重新直装目标版本。 */
-export async function reinstall(name: string, target: string): Promise<{ ok: boolean; detail: string }> {
-  return await directUpdate(name, target, { clean: true })
 }

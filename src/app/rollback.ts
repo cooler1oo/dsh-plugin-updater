@@ -17,14 +17,6 @@ export const BUSY_ROLLBACK_MESSAGE = '当前正在执行更新或修复，请稍
 
 export type { RollbackOption }
 
-/** 注入点：旧式最小回退接口（保留供纯函数单测使用）。 */
-export interface RollbackApi {
-  /** 回退到上一版本。 */
-  rollback(name: string): Promise<{ ok: boolean; message?: string }>
-  /** 判断某个插件当前是否加载失败。 */
-  isBroken(name: string): Promise<boolean>
-}
-
 /** 回退所需的市场窄接口。 */
 export interface RollbackMarketPort {
   /** 按市场操作 id 执行回退。 */
@@ -107,40 +99,6 @@ export async function executeRollbackChannel(
   return { ok: false, message: '没有可供回退的恢复点' }
 }
 
-/** 执行一次回退（面向 RollbackApi）。 */
-export async function rollbackOne(
-  api: RollbackApi,
-  name: string,
-  trigger: RollbackTrigger,
-): Promise<RollbackOutcome> {
-  try {
-    const done = await api.rollback(name)
-    return {
-      name, trigger, finishedAt: new Date().toISOString(),
-      result: done.ok ? 'succeeded' : 'failed',
-      ...(done.message === undefined ? {} : { message: done.message }),
-    }
-  } catch (error) {
-    return {
-      name, trigger, finishedAt: new Date().toISOString(), result: 'failed',
-      message: error instanceof Error ? error.message : String(error),
-    }
-  }
-}
-
-/** 更新失败后决定下一步：自动回退还是保持现状等用户处理。 */
-export async function maybeRollbackAfterUpdate(
-  api: RollbackApi,
-  name: string,
-  failure: Failure | undefined,
-  configAllows: boolean,
-): Promise<RollbackOutcome | null> {
-  if (failure === undefined) return null
-  const broken = await api.isBroken(name)
-  if (!shouldAutoRollback({ configAllows, broken, justUpdated: true })) return null
-  return await rollbackOne(api, name, 'auto')
-}
-
 /**
  * 构造统一回退控制器，同时服务于手动回退路由与更新编排中的异常自动回退。
  */
@@ -194,6 +152,8 @@ export function createRollbackController(deps: RollbackDeps): RollbackController
           return { ok: true, message: to === '' ? `已回退，${RESTART_NOTE}` : `已回退到 ${to}，${RESTART_NOTE}` }
         }
         return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) }
       } finally {
         release()
       }
