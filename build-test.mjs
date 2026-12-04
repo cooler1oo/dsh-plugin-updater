@@ -56,3 +56,9 @@ await build({
   platform: 'node', target: ['node22'], logLevel: 'error',
   plugins: [rewriteTsExtensions],
 })
+
+await build({
+  entryPoints: ['src/client/alert-bridge.ts'], outfile: 'lib/test/client/alert-bridge.js', bundle: false, format: 'esm',
+  platform: 'node', target: ['node22'], logLevel: 'error',
+  plugins: [rewriteTsExtensions],
+})

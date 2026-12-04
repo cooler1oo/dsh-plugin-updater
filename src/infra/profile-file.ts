@@ -106,6 +106,40 @@ export function readBundles(): string[] | null {
   }
 }
 
+/** 读出 profile package.json 的完整 dependencies 映射；读不到时返回 null。 */
+export function readDependencies(): Record<string, string> | null {
+  const path = profilePackageJson()
+  if (path === null) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { dependencies?: unknown }
+    const deps = parsed.dependencies
+    if (deps === null || typeof deps !== 'object' || Array.isArray(deps)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(deps as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim() !== '') out[k] = v
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** 读取 node_modules/<name>/package.json 中的实际版本号；目录残缺或无效时返回 null。 */
+export function readInstalledVersion(name: string): string | null {
+  const dir = profileDir()
+  if (dir === null || name.trim() === '') return null
+  const pkgPath = join(dir, 'node_modules', name, 'package.json')
+  if (!existsSync(pkgPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown }
+    if (typeof parsed.version !== 'string') return null
+    const trimmed = parsed.version.trim()
+    return trimmed === '' ? null : trimmed
+  } catch {
+    return null
+  }
+}
+
 /** 读出依赖表里某个包的版本写法；没有这一行时返回 null。 */
 export function readDependency(name: string): string | null {
   const path = profilePackageJson()

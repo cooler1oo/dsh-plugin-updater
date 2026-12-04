@@ -3,25 +3,27 @@
  *
  * 负责顶层状态轮询、4 标签切换与操作编排，具体界面由子组件承接。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { summarizeAlerts } from '../shared/alerts.ts'
+import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import { activeSnoozeUntil, snoozeRemainingMinutes } from '../shared/snooze.ts'
 import type { HistoryEntry, Snapshot, UpdateOptions, UpdaterConfig } from '../shared/types.ts'
 import type { StatusResponse } from './api.ts'
 import {
   fetchStatus, fetchLogs, updatePlugin, updateAll, refresh, patchConfig, updatePolicy,
-  restartHost, dismissRestart,
+  restartHost, dismissRestart, fetchHealth, repairHealth, setSnooze,
 } from './api.ts'
+import { alertBridge } from './alert-bridge.ts'
+import { PanelAlertCard, UpdaterIcon } from './alert-ui.tsx'
 import { DiagnosticsTab } from './diagnostics-tab.tsx'
-import { policyBusyKey } from './format.ts'
+import { formatLocalDateTime, policyBusyKey } from './format.ts'
 import { UpdatesListTab } from './list-tab.tsx'
 import { OverviewTab } from './overview-tab.tsx'
 import { RestartCard } from './restart-card.tsx'
 import { SettingsTab } from './settings-tab.tsx'
 
-/** 侧栏图标。 */
-export function UpdaterIcon(): JSX.Element {
-  return <span title="插件更新台" style={{ fontSize: 15, lineHeight: 1 }}>⟳</span>
-}
+export { UpdaterIcon }
 
 /** 顶部标签页。 */
 type Tab = 'overview' | 'list' | 'config' | 'logs'
@@ -43,6 +45,8 @@ export function UpdaterPanel(): JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
   const [restart, setRestart] = useState<StatusResponse['restart']>(null)
+  const [health, setHealth] = useState<HealthReport | null>(null)
+  const [snoozeUntil, setSnoozeUntil] = useState<string | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -55,9 +59,27 @@ export function UpdaterPanel(): JSX.Element {
       setPolicies(data.policies ?? {})
       setPending(data.pending ?? null)
       setRestart(data.restart ?? null)
+      if (data.health !== undefined) setHealth(data.health)
+      setSnoozeUntil(activeSnoozeUntil(data.snoozeUntil))
+      alertBridge.onStatus(data)
       if (!preserveError) setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [])
+
+  // 通知共享状态桥面板已打开（隐去悬浮卡并锁定本次会话不回弹），并消费快捷跳转目标。
+  useEffect(() => {
+    alertBridge.setPanelOpen(true)
+    const initialTab = alertBridge.consumePendingTab()
+    if (initialTab !== null) setTab(initialTab)
+    const unsub = alertBridge.subscribe(() => {
+      const nextTab = alertBridge.consumePendingTab()
+      if (nextTab !== null) setTab(nextTab)
+    })
+    return () => {
+      unsub()
+      alertBridge.setPanelOpen(false)
     }
   }, [])
 
@@ -153,6 +175,30 @@ export function UpdaterPanel(): JSX.Element {
     }
   }
 
+  const onRescanHealth = (): Promise<void> => runAction('__health_scan__', async () => {
+    const report = await fetchHealth(true)
+    setHealth(report)
+  })
+
+  const onRepairHealth = async (): Promise<HealthRepairResult | null> => {
+    let result: HealthRepairResult | null = null
+    await runAction('__health_repair__', async () => {
+      result = await repairHealth()
+      setHealth(result.report)
+      if (result.ok) showNotice(result.message)
+      else setError(result.message)
+      await load(true)
+    })
+    return result
+  }
+
+  const onToggleSnooze = (action: 'enable' | 'clear'): Promise<void> => runAction('__snooze__', async () => {
+    const res = await setSnooze(action)
+    if (!res.ok) { setError(res.message ?? '切换临时勿扰失败'); return }
+    setSnoozeUntil(activeSnoozeUntil(res.snoozeUntil))
+    showNotice(res.message ?? (action === 'enable' ? '已开启临时勿扰 2 小时' : '已解除临时勿扰'))
+  })
+
   const onUpdatePolicy = (name: string, patch: PolicyPatch): Promise<void> => runAction(policyBusyKey(name), async () => {
     const res = await updatePolicy(name, patch)
     if (!res.ok) { setError(res.message ?? '更新策略失败'); return }
@@ -166,21 +212,67 @@ export function UpdaterPanel(): JSX.Element {
     }
   })
 
+  const alertSummary = useMemo(
+    () => summarizeAlerts({ health, history, restart, allowRestart: config?.allowRestart }),
+    [health, history, restart, config?.allowRestart],
+  )
+
   if (error !== null && snapshot === null) {
     return <div className="upd-root upd-err">读取状态失败：{error}</div>
   }
 
   const items = snapshot?.items ?? []
   const silent = config?.notifyMode === 'silent'
+  const currentSnooze = activeSnoozeUntil(snoozeUntil)
+  const snoozeMins = snoozeRemainingMinutes(currentSnooze)
 
   return (
     <div className="upd-root">
       <div className="upd-head">
         <span className="upd-title">插件更新台</span>
-        <button className="upd-btn" onClick={() => { void onRefresh() }} disabled={busy === '__refresh__'}>
-          {busy === '__refresh__' ? '检测中…' : '立即检测'}
-        </button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {currentSnooze === null ? (
+            <button
+              className="upd-btn"
+              onClick={() => { void onToggleSnooze('enable') }}
+              disabled={busy === '__snooze__'}
+            >
+              {busy === '__snooze__' ? '处理中…' : '临时勿扰 2 小时'}
+            </button>
+          ) : (
+            <button
+              className="upd-btn warn"
+              onClick={() => { void onToggleSnooze('clear') }}
+              disabled={busy === '__snooze__'}
+            >
+              解除勿扰
+            </button>
+          )}
+          <button className="upd-btn" onClick={() => { void onRefresh() }} disabled={busy === '__refresh__'}>
+            {busy === '__refresh__' ? '检测中…' : '立即检测'}
+          </button>
+        </div>
       </div>
+
+      {currentSnooze !== null ? (
+        <div className="upd-card" style={{ marginBottom: 12, padding: '10px 14px', borderColor: 'rgba(251,191,36,.4)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <div>
+              <span className="upd-badge warn" style={{ marginRight: 8 }}>临时勿扰中</span>
+              <span className="upd-label" style={{ color: '#e8eef8' }}>
+                自动更新、自动重启与悬浮推送已暂停，至 {formatLocalDateTime(currentSnooze)}（剩余约 {snoozeMins} 分钟）
+              </span>
+            </div>
+            <button
+              className="upd-btn"
+              onClick={() => { void onToggleSnooze('clear') }}
+              disabled={busy === '__snooze__'}
+            >
+              立即恢复
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
         {TABS.map(([key, label]) => (
@@ -191,6 +283,13 @@ export function UpdaterPanel(): JSX.Element {
           </button>
         ))}
       </div>
+
+      <PanelAlertCard
+        summary={alertSummary}
+        busy={busy}
+        onNavigate={setTab}
+        onRestartNow={onRestartNow}
+      />
 
       {!silent && notice !== null ? <div className="upd-notice">{notice}</div> : null}
       {error !== null && snapshot !== null ? <div className="upd-notice err">{error}</div> : null}
@@ -254,9 +353,12 @@ export function UpdaterPanel(): JSX.Element {
           config={config}
           policies={policies}
           history={history}
+          health={health}
           logs={logs}
           busy={busy}
           onLoadLogs={onLoadLogs}
+          onRescanHealth={onRescanHealth}
+          onRepairHealth={onRepairHealth}
           onUpdatePolicy={onUpdatePolicy}
         />
       ) : null}

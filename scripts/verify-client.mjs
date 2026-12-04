@@ -19,6 +19,11 @@ globalThis.window = {
             createElement: (type, props, ...children) => ({ type, props, children }),
           }
         }
+        if (name === 'react-dom') {
+          return {
+            createPortal: (node, container) => ({ portal: true, node, container }),
+          }
+        }
         if (name === 'react/jsx-runtime') {
           return {
             jsx: (type, props) => ({ type, props }),
