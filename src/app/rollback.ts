@@ -152,6 +152,8 @@ export function createRollbackController(deps: RollbackDeps): RollbackController
           return { ok: true, message: to === '' ? `已回退，${RESTART_NOTE}` : `已回退到 ${to}，${RESTART_NOTE}` }
         }
         return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
+      } catch (error) {
+        return { ok: false, message: error instanceof Error ? error.message : String(error) }
       } finally {
         release()
       }

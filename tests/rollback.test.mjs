@@ -64,6 +64,23 @@ test('回退接口抛错时记为失败而不是崩溃', async () => {
   assert.match(out?.message ?? '', /网络中断/)
 })
 
+test('手动回退接口抛错时返回失败且不降级调用 pnpm 直装', async () => {
+  const repo = createHistoryRepository(createMemoryStore([
+    { name: 'pkg', from: '1.0.0', to: '1.1.0', operationId: 'op-1', result: 'succeeded', trigger: 'auto', status: 'succeeded', finishedAt: '2026-12-01T10:00:00.000Z' },
+  ]))
+  await repo.load()
+  let pnpmCalls = 0
+  const ctrl = createRollbackController({
+    market: { rollback: async () => { throw new Error('网络中断') }, isBroken: async () => false },
+    pnpm: { install: async () => { pnpmCalls += 1; return { ok: true, detail: 'ok' } } },
+    history: repo,
+  })
+  const out = await ctrl.rollbackManual('pkg')
+  assert.equal(out.ok, false)
+  assert.match(out.message ?? '', /网络中断/)
+  assert.equal(pnpmCalls, 0, 'market.rollback 抛错时严禁自动降级调用 pnpm.install')
+})
+
 test('插件未损坏时不自动回退', async () => {
   const repo = createHistoryRepository(createMemoryStore([]))
   await repo.load()
