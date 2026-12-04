@@ -14,7 +14,9 @@
   - 后台自动巡查与手动「全部更新」跳过受限策略项及未放行的跨主版本更新（仅当主版本号第一位严格升高时拦截），**不写刷屏跳过历史**，且在 `maybeAutoRestartAfterBatch` 中排除拦截项，避免卡死自动重启；`stabilityDismissedAt` 仅用于抑制低稳定性建议，不计入受限策略且不阻塞批量更新；
   - 单条手动更新（`POST /update`）可突破 `manualOnly`/`skipVersion`，跨大版本未带 `confirmMajor: true` 时返回 `requiresMajorConfirm: true`，确认后按目标主版本落盘放行并在装上后自动清理 `approvedMajorVersion` 与失效的 `skipVersion`。
 - **历史记录上限与保留期解耦**：日常完全按配置保留期（7–365 天，默认 14 天）清理，取消原 200 条硬截断，仅保留 `HISTORY_SAFETY_LIMIT = 5000` 条安全兜底上限防止磁盘无限膨胀；支持当日调小保留期即时裁剪。
-- **零 Windows 系统通知红线**：全插件严禁弹 Windows 系统级 Toast / 托盘通知；统一采用 DSH 窗口左上角内置悬浮推送卡片 + 侧栏红点 + 面板顶部告警卡，并砍掉工作日/周末差异化活动时段（保留单一活动时段 + 持久化临时勿扰 2 小时，M3 落地，详见 `docs/adr/0005-in-app-notifications.md`）。
+- **零 Windows 系统通知红线与三位一体内置推送提醒（M3 已落地）**：全插件严禁弹 Windows 系统级 Toast / 托盘通知；服务端下发整秒归一化的 `bootStartedAt`，共享层 `src/shared/alerts.ts` 汇总「健康体检异常 / 未解决更新失败（仅被更新的终态 `succeeded` 消除，不被 `skipped`/`deferred` 提前消除）/ 等待手动重启」，前端通过 `src/client/alert-bridge.ts` 统一托管 `shownForBoot`、会话抑制锁（打开面板或开启勿扰隐去后锁定本次会话不回弹）与 `localStorage` 单键去重（每启动最多弹 1 次），按 `shell.overlay` 优先、`UpdaterIcon` + `createPortal(..., document.body)`（`z-index: 900`）降级渲染，详见 `docs/adr/0005-in-app-notifications.md`。
+- **本机健康体检与受控一键修复（M3 已落地）**：`src/shared/health.ts` + `src/domain/health.ts` 提供三类本机异常（启用清单丢失、包目录残缺、已装版本与清单不一致）的纯只读诊断与 `^`/`~` SemVer 范围满足度判定；`src/app/health.ts` 对 `/status` 提供 15s 短 TTL 缓存、显式 `GET /health` 支持强刷、`POST /health-repair` 要求 `confirm: true` 二次确认并加并发互斥锁，修复成功后主动失效缓存。
+- **持久化「临时勿扰 2 小时」（M3 已落地）**：独立落盘至 `snooze-state.json`（不污染 `config.json` / `policies.json`），勿扰期间暂停后台自动更新、`settleDrain` 与 `pending` 阶段自动重启；启动恢复先等 `snoozeRepo.load()` 完成再执行 `advanceRestart(true)`，但绝不阻断已跨重启边界的收尾阶段（`relaunching`/`updating`/`reenabling`）。
 - **深调度模块（`UpdateScheduler`）**：将单条更新、整批更新、策略与大版本门控、手动与自动互斥、30 分钟失败冷静期、活动时段门控、分阶段重启推进收拢为单一深模块；生产入口 `src/index.ts` 与端到端假宿主 `scripts/e2e-host.mjs` 共用同一套调度实现。
 - **手动与自动重启解耦**：
   - 手动单条更新、手动「全部更新」、直装回退登记 `mode = 'manual'` 重启待办，**绝不自动重启**，由顶部待重启卡片的「立即重启 DSH」一键按钮（二次确认）触发；
@@ -25,20 +27,20 @@
 - **多源更新说明与两页分工**：`src/domain/changelog-parser.ts` 负责 Atom 与多格式 Markdown 状态机解析及严格 SemVer 2.0 `(from, to]` 区间过滤（单条正文上限 `MAX_RELEASE_BODY = 1000`）；`src/infra/changelog.ts` 按 4 级顺序降级（`github-release` → `repo-changelog` → `npm-cdn` → `local-package`）拉取并标注 `source`；第一页「实时日志」支持按插件/状态筛选、日期定位联动分页、脱敏 `.md` 一键导出与展开查看带来源标注的发布说明；第二页「更新成功记录」支持按插件筛选，仅保留版本号变更、本地时间与合法可回退下拉。
 - **稳定性画像与脱敏综合诊断包**：`src/shared/stability.ts` 基于近 30 天记录统计有效更新/成功/失败/回退与成功率（排除排队、跳过与回退操作本身），失败 ≥ 3 或回退 ≥ 1 判定低稳定性，支持一键转仅手动或写入 `stabilityDismissedAt` 忽略（新异常自动复现）；诊断页通过 `src/shared/diagnostics-export.ts` 一键导出经 `redactSensitivePaths` 将本机用户名脱敏为 `<USER>` 的综合诊断包 Markdown。
 - **单一数据源与统一回退**：移除 `UpdaterState` 历史浅镜像，路由直接读取 `HistoryRepository`；异常自动回退与手动回退统一收口到 `src/app/rollback.ts` 的 `RollbackController`，按 7 天窗口规则过滤入口、排除回退记录本身，直装回退写入「重启 DSH 后生效」并挂出手动重启待办。
-- **本地数据与仓库边界**：所有运行数据（`config.json`、`policies.json`、`history.json`、`pending-update.json`、`restart-state.json`、`logs/host.log`、`web-port.txt`）仅存本机数据目录，不进 Git 仓库。仓库 `cooler1oo/dsh-plugin-updater` 仅保留插件源码、测试与文档；暂缓或远期需求统一收纳至 `docs/功能池.md`。
+- **本地数据与仓库边界**：所有运行数据（`config.json`、`policies.json`、`snooze-state.json`、`history.json`、`pending-update.json`、`restart-state.json`、`logs/host.log`、`web-port.txt`）仅存本机数据目录，不进 Git 仓库。仓库 `cooler1oo/dsh-plugin-updater` 仅保留插件源码、测试与文档；暂缓或远期需求统一收纳至 `docs/功能池.md`。
 
 ## 真实模块结构
 
-采用单向四层高内聚低耦合架构（`shared ← domain ← infra ← app`，`client → shared`，详见 `docs/adr/0004-layered-architecture.md`），共 57 个源码文件，`src/` 根目录仅保留 `index.ts` 与 `host-shims.d.ts`：
+采用单向四层高内聚低耦合架构（`shared ← domain ← infra ← app`，`client → shared`，详见 `docs/adr/0004-layered-architecture.md`），共 67 个源码文件，`src/` 根目录仅保留 `index.ts` 与 `host-shims.d.ts`：
 
-- `src/shared/`（零外部依赖）：`types.ts`、`config.ts`（10 项纯配置规格与活动时段判定）、`policy.ts`（插件策略模型、semver/主版本判定、大版本护栏、稳定性忽略时间戳与概览拆分统计）、`failure-rules.ts`（共享失败码表与纯分类规则）、`failure-messages.ts`（中文失败短语表）、`rollback-policy.ts`（7 天回退窗口纯策略）、`history-export.ts`（更新记录筛选、`<USER>` 路径脱敏与 Markdown 导出）、`stability.ts`（近 30 天插件稳定性画像）、`diagnostics-export.ts`（脱敏综合诊断包 Markdown 构建）、`views.ts`（待办状态投影与重启项提取）。
-- `src/domain/`（纯业务逻辑，白名单仅允许相对导入 `./*` 与 `../shared/*`，严禁任何外部或宿主模块）：`changelog-parser.ts`（Atom/Markdown 多格式更新说明解析与 SemVer `(from, to]` 区间筛选）、`detector.ts`、`exemption.ts`、`failure.ts`、`history.ts`（`HistoryRepository` 与 `HISTORY_SAFETY_LIMIT = 5000`）、`policy.ts`（`PolicyRepository`）、`deferred.ts`、`restart-machine.ts`、`rollback.ts`（纯回退策略与自动回退判定）、`state.ts`（`UpdaterState`）。
-- `src/infra/`（全部文件系统/网络/子进程 I/O）：`storage.ts`、`config-store.ts`（`ConfigStore`）、`policy-store.ts`（`policies.json` 原子存储）、`history-store.ts`、`deferred-store.ts`、`log.ts`、`market.ts`、`pnpm-update.ts`、`profile-file.ts`、`host-actions.ts`、`changelog.ts`（4 级多源降级更新说明客户端）。
-- `src/app/`（应用编排与接口装配）：`adapters.ts`、`updater.ts`、`repair.ts`、`rollback.ts`（`RollbackController`）、`update-flow.ts`、`deferred-coordinator.ts`、`scheduler.ts`（`UpdateScheduler`）、`routes.ts`（13 条同源回环 HTTP 路由）。
+- `src/shared/`（零外部依赖）：`types.ts`、`config.ts`、`policy.ts`、`health.ts`（本机健康体检契约与 `^`/`~` SemVer 范围满足度）、`snooze.ts`（临时勿扰 2 小时契约与时间判定）、`alerts.ts`（三位一体内置告警汇总、失败消除规则与整秒 `bootStartedAt` 频控）、`failure-rules.ts`、`failure-messages.ts`、`rollback-policy.ts`、`history-export.ts`、`stability.ts`、`diagnostics-export.ts`、`views.ts`。
+- `src/domain/`（纯业务逻辑，白名单仅允许相对导入 `./*` 与 `../shared/*`，严禁任何外部或宿主模块）：`changelog-parser.ts`、`detector.ts`、`exemption.ts`、`failure.ts`、`health.ts`（三类本机异常纯只读诊断）、`history.ts`（`HistoryRepository` 与 `HISTORY_SAFETY_LIMIT = 5000`）、`policy.ts`（`PolicyRepository`）、`snooze.ts`（`SnoozeRepository`）、`deferred.ts`、`restart-machine.ts`、`rollback.ts`、`state.ts`。
+- `src/infra/`（全部文件系统/网络/子进程 I/O）：`storage.ts`、`config-store.ts`、`policy-store.ts`、`snooze-store.ts`（`snooze-state.json` 独立原子存储）、`history-store.ts`、`deferred-store.ts`、`log.ts`、`market.ts`、`pnpm-update.ts`、`profile-file.ts`（含只读 `readDependencies`/`readInstalledVersion`）、`host-actions.ts`、`changelog.ts`。
+- `src/app/`（应用编排与接口装配）：`adapters.ts`、`updater.ts`、`repair.ts`、`health.ts`（`HealthController`：短 TTL 缓存与并发互斥修复）、`rollback.ts`、`update-flow.ts`、`deferred-coordinator.ts`、`scheduler.ts`、`routes.ts`（16 条同源回环 HTTP 路由）。
 - `src/index.ts`：Cordis 插件纯装配入口，组装四层依赖、挂载路由与定时巡查。
-- `src/client/`（React 四标签前端，仅允许依赖 `src/shared/`）：`index.tsx`、`view.tsx`、`overview-tab.tsx`、`list-tab.tsx`、`diagnostics-tab.tsx`、`stability-panel.tsx`、`settings-tab.tsx`、`form-controls.tsx`、`pager.tsx`、`live-log.tsx`、`success-records.tsx`、`restart-card.tsx`、`api.ts`、`format.ts`、`styles.ts`、`dsh-shims.d.ts`。
-- `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单（57 个源码文件 0 违规）。
-- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler` 与 `createChangelogClient` 的自动化端到端测试宿主与 16 项全链路校验（327 条单元测试 + 13 条路由冒烟 + 16/16 E2E）。
+- `src/client/`（React 四标签前端，仅允许依赖 `src/shared/`）：`index.tsx`、`view.tsx`、`alert-bridge.ts`、`alert-ui.tsx`、`health-panel.tsx`、`overview-tab.tsx`、`list-tab.tsx`、`diagnostics-tab.tsx`、`stability-panel.tsx`、`settings-tab.tsx`、`form-controls.tsx`、`pager.tsx`、`live-log.tsx`、`success-records.tsx`、`restart-card.tsx`、`api.ts`、`format.ts`、`styles.ts`、`dsh-shims.d.ts`。
+- `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单（67 个源码文件 0 违规）。
+- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler` 与 `createChangelogClient` 的自动化端到端测试宿主与 19 项全链路校验（345 条单元测试 + 16 条路由冒烟 + 19/19 E2E）。
 
 ## 关键技术依据（查证过）
 

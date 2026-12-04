@@ -31,7 +31,7 @@ dsh plugin --profile desktop add dsh-plugin-updater
 | 概览 | 可更新插件拆分计数（可自动更新 / 大版本待确认 / 已设受限策略）、「全部更新」「立即检测」、顶部待重启/排队状态卡片（含一键重启与失败重试/忽略）、实时更新日志（支持按插件/状态筛选、日期定位联动分页、脱敏 `.md` 一键导出；成功条目可展开查看多源兜底的 `(from, to]` 发布说明及来源标注） |
 | 列表 | 可更新插件列表（含大版本徽章与二次确认放行、单插件「仅手动更新 / 跳过此版本 / 恢复默认」快捷操作）+ 更新成功记录（支持按插件名筛选，仅保留版本号变更、本地时间与合法可回退下拉，不重复展示更新说明） |
 | 设置 | 基础 6 项 + 高级 4 项共 10 项配置（非法输入自动回弹为当前有效值）+ 插件更新策略集中管理（查看与一键恢复受限插件） |
-| 诊断 | 一键导出已脱敏综合诊断包（配置、策略、稳定性画像、历史摘要与运行日志）、近 30 天插件稳定性画像（低稳定性告警与一键「改为仅手动更新 / 忽略此建议」）、插件运行日志 |
+| 诊断 | 本机健康体检（只读扫描三类异常 + 二次确认一键修复）、一键导出已脱敏综合诊断包、近 30 天插件稳定性画像（一键转仅手动或忽略建议）、插件运行日志 |
 
 ## 配置项（共 10 项）
 
@@ -57,9 +57,9 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 > 按插件粒度的更新策略（`manualOnly`、`skipVersion`、`approvedMajorVersion`、`stabilityDismissedAt`）独立存于本机 `policies.json`，不混入 `config.json`。
 
-## HTTP 接口（13 条）
+## HTTP 接口（16 条）
 
-所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`，含 `policies`）、历史与日志（`GET /history`、`GET /logs`）、回退与多源发布说明（`GET /rollback-versions`、`GET /changelog` 透出 `source`）、检测与更新（`POST /refresh`、`POST /update` 支持 `confirmMajor`、`POST /update-all`）、回退/配置/策略（`POST /rollback`、`POST /config`、`POST /policy` 支持 `stabilityDismissedAt`）以及一键重启控制（`POST /restart`、`POST /restart-dismiss`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
+所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`，含 `policies`）、历史与日志（`GET /history`、`GET /logs`）、回退与多源发布说明（`GET /rollback-versions`、`GET /changelog` 透出 `source`）、检测与更新（`POST /refresh`、`POST /update` 支持 `confirmMajor`、`POST /update-all`）、回退/配置/策略（`POST /rollback`、`POST /config`、`POST /policy` 支持 `stabilityDismissedAt`）、一键重启控制（`POST /restart`、`POST /restart-dismiss`）、本机健康体检与修复（`GET /health`、`POST /health-repair`）以及临时勿扰控制（`POST /snooze`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
 
 ## 详细说明
 
@@ -97,10 +97,10 @@ DSH 有一层保护：新版本发布后要观察一段时间才允许安装，�
 
 ```bash
 npm install
-npm run check                  # 类型检查 + 架构守卫（57 文件 0 违规）+ 327 条单元测试 + 构建 lib/
-npm run smoke                  # 宿主路由冒烟与严格 getter 校验（13 条路由）
-node scripts/verify-client.mjs # 客户端入口与 slots 校验
-node scripts/e2e-run.mjs       # 16/16 自动化端到端验证（复用 UpdateScheduler 假宿主）
+npm run check                  # 类型检查 + 架构守卫（67 文件 0 违规）+ 345 条单元测试 + 构建 lib/
+npm run smoke                  # 宿主路由冒烟与严格 getter 校验（16 条路由）
+node scripts/verify-client.mjs # 客户端入口与 slots（含 shell.overlay）校验
+node scripts/e2e-run.mjs       # 19/19 自动化端到端验证（复用 UpdateScheduler 假宿主）
 ```
 
 ## 许可
