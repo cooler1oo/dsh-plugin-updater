@@ -53,6 +53,9 @@ export function FloatingAlertCard({ summary }: { summary: AlertSummary }): JSX.E
         const res = await restartHost()
         if (!res.ok) {
           setRestartError(res.message ?? '重启失败，请稍后重试')
+          void alertBridge.refreshStatus(fetchStatus, { force: true }).catch(() => {
+            /* 刷新失败时保留当前错误提示，静默等待下次轮询 */
+          })
           return
         }
         alertBridge.dismissToast()

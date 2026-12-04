@@ -113,8 +113,8 @@ function isTrustedRequest(req: IncomingMessage, port: number): boolean {
 }
 
 /** 写出 JSON 响应。 */
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders })
   res.end(JSON.stringify(body))
 }
 
@@ -123,6 +123,11 @@ const MAX_BODY_BYTES = 64 * 1024
 
 /** 读取请求体为普通 JSON 对象：超 64KB 抛 413，畸形 JSON 或非对象载荷抛 400，空载荷兼容返回 `{}`。 */
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const rawLen = req.headers['content-length']
+  const declaredLen = typeof rawLen === 'string' ? Number(rawLen) : Array.isArray(rawLen) ? Number(rawLen[0]) : Number.NaN
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
+    throw new HttpError(413, '请求体超过 64KB 上限')
+  }
   const chunks: Buffer[] = []
   let totalBytes = 0
   for await (const chunk of req) {
@@ -214,7 +219,12 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   const fail = (res: ServerResponse, error: unknown): void => {
     if (res.headersSent) { res.destroy(); return }
     const status = error instanceof HttpError ? error.status : 500
-    sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
+    sendJson(
+      res,
+      status,
+      { ok: false, error: error instanceof Error ? error.message : String(error) },
+      status === 413 ? { connection: 'close' } : undefined,
+    )
   }
 
   /** 注册一个 GET 端点。 */

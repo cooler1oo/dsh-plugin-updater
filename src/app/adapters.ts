@@ -140,7 +140,7 @@ function createProfileAdapter(): ProfileAdapter {
     readBundles,
     readDependencies,
     readDependency,
-    readInstalledVersion,
+    readInstalledVersion: (name) => readInstalledVersion(name),
     hasPackage,
     restoreBundles,
     enablePlugin: (name) => setPluginEnabled(name, true),

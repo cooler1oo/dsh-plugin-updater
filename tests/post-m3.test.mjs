@@ -1,6 +1,10 @@
 /**
- * Post-M3 轻量加固与架构纯化（Spec #84）行为回归测试：
+ * Post-M3 轻量加固与架构纯化（Spec #84）及首次验收返工（Spec #88）行为回归测试：
  * - Post-M3-1 (#85): 前端状态桥单调代际防竞态、写后强刷通道与交互微调
+ * - Post-M3-2 (#86): 排队守卫快照裁剪、启动卸载守卫、跨重启 detect 保护与回环路由请求体加固
+ * - Post-M3-3 (#87): D1–D3 架构接缝纯化（回退控制器、宿主动作适配器、已装版本读取收敛）
+ * - Post-M3-R1 (#90) / R2 (#89) / R3 (#91): 回退异常收口与错误透传、排队快照版本一致性、
+ *   跨重启 detect 报错透传、状态桥清除作废在途请求、回环 413 协议补全与启动时序收口
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -197,10 +201,82 @@ test('#86 排队守卫同包结算成功时裁剪快照并提前返回，不二�
   assert.equal(pnpmInstallCalls, 0, '同包已由市场装成，不得再次调用 pnpm 直装')
   assert.equal(restartRegisterCalls, 0, '同包已由市场装成，不得凭空登记重启待办')
   assert.equal(historyEntries.length, 1, '只能写一条结算历史，不得双写')
+  assert.equal(res.finishedAt, historyEntries[0].finishedAt, '早退返回值必须直接复用实际落盘更新记录')
+  assert.equal(res.from, historyEntries[0].from)
+  assert.equal(res.trigger, historyEntries[0].trigger)
   assert.deepEqual(state.snapshot.items.map((i) => i.name), ['pkg-other'], '快照必须移除已装成的同包')
 })
 
-test('#86 跨重启续做 detect 返回带错误快照时保留既有内存快照项，且严守 installed === target 精确等值红线', async () => {
+test('#89 跨重启续做场景 A：detect 报错且 installed !== target 时保快照、透传错误且不调用 runUpdate', async () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  state.setSnapshot({
+    checkedAt: '2026-12-04T09:00:00.000Z',
+    total: 1,
+    items: [{ name: 'pkg-existing', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }],
+  })
+
+  const restartStore = memDeferredStore({
+    source: 'restart',
+    phase: 'relaunching',
+    packageName: 'pkg-target',
+    target: '2.0.0',
+    mode: 'manual',
+    bootBefore: 'boot-old',
+    since: '2026-12-04T00:00:00.000Z',
+    updatedAt: '2026-12-04T00:00:00.000Z',
+    attempts: 0,
+    items: [{ packageName: 'pkg-target', target: '2.0.0' }],
+  })
+
+  let runUpdateCalls = 0
+  const logs = []
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => ({ checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [], error: '网络超时' }),
+        waitReady: async () => true,
+        operationState: async () => null,
+        installedVersions: async () => ({ 'pkg-target': '1.0.0' }),
+      },
+      pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+      profile: {
+        readDependency: () => null,
+        hasPackage: () => true,
+        enablePlugin: async () => ({ ok: true }),
+        hostActions: () => ({
+          currentBoot: async () => 'boot-new',
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          enablePlugin: async () => ({ ok: true }),
+        }),
+      },
+    },
+    history: {
+      entries: [],
+      append: async (e) => [e],
+      claimRestartPending: () => null,
+    },
+    state,
+    stores: { pending: memDeferredStore(), restart: restartStore },
+    runUpdate: async () => {
+      runUpdateCalls += 1
+      return { ok: true }
+    },
+    bootStartedAt: () => '2026-12-04T10:00:00.000Z',
+    log: (msg) => { logs.push(msg) },
+  })
+
+  await coordinator.advanceRestart(false)
+  assert.deepEqual(state.snapshot.items.map((i) => i.name), ['pkg-existing'], 'detect 返回 error 时不得冲掉已有内存快照项')
+  assert.equal(runUpdateCalls, 0, 'detect 报错且未命中短路时不得继续调用注定报错的 runUpdate')
+  const saved = await restartStore.load()
+  assert.equal(saved?.phase, 'failed')
+  assert.match(saved?.failure?.message ?? '', /检测失败：网络超时/)
+  assert.ok(logs.some((m) => m.includes('网络超时')), 'detect 报错应记录日志')
+})
+
+test('#89 跨重启续做场景 B：detect 无错返回空列表且 installed 2.0.1 !== 2.0.0 时守住精确等值红线', async () => {
   const state = new UpdaterState(DEFAULT_CONFIG)
   state.setSnapshot({
     checkedAt: '2026-12-04T09:00:00.000Z',
@@ -225,7 +301,7 @@ test('#86 跨重启续做 detect 返回带错误快照时保留既有内存快�
   const coordinator = createDeferredCoordinator({
     adapters: {
       market: {
-        detect: async () => ({ checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [], error: '网络超时' }),
+        detect: async () => ({ checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [] }),
         waitReady: async () => true,
         operationState: async () => null,
         // 故意返回大于 target 的 2.0.1，验证 installed === target 红线不被放宽为 >=
@@ -241,7 +317,6 @@ test('#86 跨重启续做 detect 返回带错误快照时保留既有内存快�
           hasActiveSessions: async () => false,
           stopHost: async () => {},
           relaunchHost: async () => {},
-          runUpdate: async () => ({ ok: true }),
           enablePlugin: async () => ({ ok: true }),
         }),
       },
@@ -262,7 +337,7 @@ test('#86 跨重启续做 detect 返回带错误快照时保留既有内存快�
   })
 
   await coordinator.advanceRestart(false)
-  assert.deepEqual(state.snapshot.items.map((i) => i.name), ['pkg-existing'], 'detect 返回 error 时不得冲掉已有内存快照项')
+  assert.deepEqual(state.snapshot.items, [], 'detect 无错时应更新快照')
   assert.equal(runUpdateCalls, 1, 'installed (2.0.1) !== target (2.0.0) 时不得误判为已装好短路')
 })
 
@@ -390,4 +465,309 @@ test('#87 D1–D3 架构接缝纯化：清除废弃回退导出、窄化宿主�
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+import { fetchStatus as clientFetchStatus } from '../lib/test/client-api.js'
+
+test('#90 前端 api request 在 !res.ok 时优先透传 JSON error/message，非 JSON 回退 HTTP status', async () => {
+  const origFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 413,
+      json: async () => ({ ok: false, error: '请求体超过 64KB 上限' }),
+    })
+    await assert.rejects(() => clientFetchStatus(), /请求体超过 64KB 上限/)
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ ok: false, message: '参数错误' }),
+    })
+    await assert.rejects(() => clientFetchStatus(), /参数错误/)
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 502,
+      json: async () => { throw new Error('invalid json') },
+    })
+    await assert.rejects(() => clientFetchStatus(), /HTTP 502/)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('#89 排队装成 1.1.0 但快照目标已升至 1.2.0 时不误删、不早退，且 from 更新为 1.1.0', async () => {
+  const state = new UpdaterState({ ...DEFAULT_CONFIG, preferDirect: false })
+  state.setSnapshot({
+    checkedAt: '2026-12-04T00:00:00.000Z',
+    total: 1,
+    items: [
+      { name: 'pkg-upgrade', source: 'npm', installed: '1.0.0', target: '1.2.0', held: false, heldUntil: null },
+    ],
+  })
+
+  let drainItem = {
+    source: 'drain',
+    phase: 'pending',
+    packageName: 'pkg-upgrade',
+    from: '1.0.0',
+    target: '1.1.0',
+    operationId: 'op-up-1',
+    since: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    attempts: 0,
+  }
+  const historyEntries = []
+  const updatedItems = []
+
+  const runUpdate = createRunUpdate({
+    state,
+    market: {
+      update: async (item) => {
+        updatedItems.push({ ...item })
+        return { name: item.name, from: item.installed, to: item.target, result: 'succeeded', finishedAt: new Date().toISOString() }
+      },
+      rollback: async () => ({ ok: false }),
+      operationState: async () => ({ state: 'succeeded', installedVersion: '1.1.0' }),
+      installedVersions: async () => ({ 'pkg-upgrade': '1.1.0' }),
+    },
+    pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+    profile: {
+      workspaceFile: () => null,
+      profileDirs: () => [],
+      readBundles: () => ['pkg-upgrade'],
+      restoreBundles: () => false,
+      disablePlugin: async () => ({ ok: true }),
+      readDependency: () => '1.1.0',
+      hasPackage: () => true,
+      enablePlugin: async () => ({ ok: true }),
+    },
+    history: {
+      append: async (entry) => { historyEntries.unshift(entry); return historyEntries },
+    },
+    deferred: {
+      drain: async () => drainItem,
+      drop: async () => { drainItem = null },
+      register: async () => null,
+      restart: async () => null,
+    },
+    log: () => {},
+  })
+
+  const res = await runUpdate('pkg-upgrade', 'manual')
+  assert.equal(res.ok, true)
+  assert.equal(res.from, '1.1.0', '本轮更新的 from 必须刷新为排队装成的 1.1.0')
+  assert.equal(res.to, '1.2.0')
+  assert.equal(updatedItems.length, 1, '目标升至 1.2.0 时不得早退，必须继续执行本轮更新')
+  assert.equal(updatedItems[0].installed, '1.1.0')
+  assert.equal(historyEntries.length, 2, '应先写 1.0.0->1.1.0 结算记录，再写 1.1.0->1.2.0 本轮记录')
+  assert.deepEqual(state.snapshot.items, [], '1.2.0 装完后快照才清空')
+})
+
+test('#89 后台 settleDrain() 成功后同步裁剪或刷新内存快照', async () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  state.setSnapshot({
+    checkedAt: '2026-12-04T09:00:00.000Z',
+    total: 2,
+    items: [
+      { name: 'pkg-done', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null },
+      { name: 'pkg-higher', source: 'npm', installed: '1.0.0', target: '1.2.0', held: false, heldUntil: null },
+    ],
+  })
+
+  const pendingStore = memDeferredStore({
+    source: 'drain',
+    phase: 'pending',
+    packageName: 'pkg-done',
+    from: '1.0.0',
+    target: '1.1.0',
+    operationId: 'op-bg-1',
+    since: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    attempts: 0,
+  })
+
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => state.snapshot,
+        waitReady: async () => true,
+        operationState: async () => ({ state: 'succeeded', installedVersion: '1.1.0' }),
+        installedVersions: async () => ({ 'pkg-done': '1.1.0', 'pkg-higher': '1.1.0' }),
+      },
+      pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+      profile: {
+        readDependency: () => '1.0.0',
+        hasPackage: () => true,
+        enablePlugin: async () => ({ ok: true }),
+        hostActions: () => ({
+          currentBoot: async () => 'boot-1',
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          enablePlugin: async () => ({ ok: true }),
+        }),
+      },
+    },
+    history: { entries: [], append: async (e) => [e], claimRestartPending: () => null },
+    state,
+    stores: { pending: pendingStore, restart: memDeferredStore() },
+    runUpdate: async () => ({ ok: true }),
+    bootStartedAt: () => '2026-12-04T09:00:00.000Z',
+    log: () => {},
+  })
+
+  assert.equal(await coordinator.settleDrain(), true)
+  assert.deepEqual(state.snapshot.items.map((i) => i.name), ['pkg-higher'], '目标已满足的 pkg-done 应从快照移除')
+
+  // 再测快照目标高于已装版本：原地更新 installed 为 1.1.0 而非移除
+  await pendingStore.save({
+    source: 'drain',
+    phase: 'pending',
+    packageName: 'pkg-higher',
+    from: '1.0.0',
+    target: '1.1.0',
+    operationId: 'op-bg-2',
+    since: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    attempts: 0,
+  })
+  assert.equal(await coordinator.settleDrain(), true)
+  assert.equal(state.snapshot.items.length, 1)
+  assert.equal(state.snapshot.items[0].name, 'pkg-higher')
+  assert.equal(state.snapshot.items[0].installed, '1.1.0')
+  assert.equal(state.snapshot.items[0].target, '1.2.0')
+})
+
+test('#91 AlertBridge: patchStatus 后非 force refreshStatus 发出新请求，且不破坏 ensurePolling 并发去重', async () => {
+  const bridge = createAlertBridge({ storage: null })
+  bridge.onStatus(makeStatus({ snoozeUntil: null }))
+
+  let calls = 0
+  let resolveReq1
+  let resolveReq2
+  const p1 = bridge.refreshStatus(() => {
+    calls += 1
+    return new Promise((resolve) => { resolveReq1 = resolve })
+  })
+  // 无 patchStatus 时并发调用必须复用同一在途请求
+  const p1Dup = bridge.refreshStatus(() => {
+    calls += 1
+    return Promise.resolve(makeStatus())
+  })
+  assert.equal(calls, 1, '无 patchStatus 时并发 refreshStatus 必须去重')
+  assert.equal(p1Dup, p1)
+
+  // patchStatus 作废旧在途请求并清空 inflight
+  bridge.patchStatus({ snoozeUntil: '2026-12-04T12:00:00.000Z' })
+
+  const p2 = bridge.refreshStatus(() => {
+    calls += 1
+    return new Promise((resolve) => { resolveReq2 = resolve })
+  })
+  assert.equal(calls, 2, 'patchStatus 后非 force refreshStatus 必须发出新请求而非复用僵尸请求')
+
+  resolveReq1(makeStatus({ snoozeUntil: null }))
+  await p1
+  assert.equal(bridge.getSnapshot().status.snoozeUntil, '2026-12-04T12:00:00.000Z')
+
+  resolveReq2(makeStatus({ snoozeUntil: '2026-12-04T13:00:00.000Z' }))
+  await p2
+  assert.equal(bridge.getSnapshot().status.snoozeUntil, '2026-12-04T13:00:00.000Z')
+})
+
+test('#91 回环路由 413 边界：65536B 通过、65537B 与超大 content-length 预检返回 413 且附带 connection: close', async () => {
+  const routes = new Map()
+  const webCtx = {
+    webServer: {
+      port: 19998,
+      register(route) {
+        routes.set(route.path, route.handler)
+        return () => { routes.delete(route.path) }
+      },
+    },
+  }
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  const dispose = mountRoutes(webCtx, state, {
+    refresh: async () => state.snapshot,
+    update: async () => ({ ok: true }),
+    updateAll: async () => ({ ok: true, done: 0 }),
+    rollback: async () => ({ ok: true }),
+    rollbackVersions: () => [],
+    changelog: async () => ({ kind: 'none', commits: [], releases: [] }),
+    history: async () => [],
+    stores: { pending: memDeferredStore(), restart: memDeferredStore() },
+    logs: async () => [],
+    setConfig: () => {},
+  })
+
+  const invokeRaw = async (bodyBuf, extraHeaders = {}) => {
+    const handler = routes.get('/plugins/dsh-plugin-updater/config')
+    let streamRead = false
+    const req = Readable.from(bodyBuf === null ? [] : (function* () { streamRead = true; yield bodyBuf })())
+    req.method = 'POST'
+    req.url = '/plugins/dsh-plugin-updater/config'
+    req.headers = { host: '127.0.0.1:19998', origin: 'http://127.0.0.1:19998', ...extraHeaders }
+    let statusCode = 0
+    let headers = {}
+    let payload = ''
+    const res = {
+      headersSent: false,
+      writeHead(code, hdrs = {}) { statusCode = code; headers = hdrs; this.headersSent = true },
+      end(data) { payload = String(data ?? '') },
+      destroy() {},
+    }
+    await handler(req, res)
+    return { statusCode, headers, json: JSON.parse(payload), streamRead }
+  }
+
+  try {
+    // 恰好 65536B JSON 对象 -> 200
+    const prefix = '{"pad":"'
+    const suffix = '"}'
+    const exact64k = Buffer.from(prefix + 'a'.repeat(65536 - prefix.length - suffix.length) + suffix, 'utf8')
+    assert.equal(exact64k.length, 65536)
+    const rOk = await invokeRaw(exact64k)
+    assert.equal(rOk.statusCode, 200)
+    assert.equal(rOk.json.ok, true)
+
+    // 65537B -> 413 + connection: close
+    const over64k = Buffer.from(prefix + 'a'.repeat(65537 - prefix.length - suffix.length) + suffix, 'utf8')
+    assert.equal(over64k.length, 65537)
+    const rOver = await invokeRaw(over64k)
+    assert.equal(rOver.statusCode, 413)
+    assert.equal(rOver.headers.connection, 'close')
+    assert.equal(rOver.json.ok, false)
+
+    // content-length 预检超 64KB -> 立即 413 + connection: close 且不读流
+    const rHeader = await invokeRaw(Buffer.from('{}', 'utf8'), { 'content-length': '65537' })
+    assert.equal(rHeader.statusCode, 413)
+    assert.equal(rHeader.headers.connection, 'close')
+    assert.equal(rHeader.streamRead, false, 'content-length 预检超限时应立即拒绝而不消费请求流')
+  } finally {
+    dispose()
+  }
+})
+
+test('#91 启动卸载守卫、pendingTimer 延后挂载与悬浮卡重启失败强刷状态桥', () => {
+  const indexSrc = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+  const loadHistoryIdx = indexSrc.indexOf('await historyRepo.load()')
+  const disposedAfterHistoryIdx = indexSrc.indexOf('if (disposed) return', loadHistoryIdx)
+  const markEffectiveIdx = indexSrc.indexOf('await scheduler.markEffectiveNow()')
+  assert.ok(
+    loadHistoryIdx > 0 && disposedAfterHistoryIdx > loadHistoryIdx && markEffectiveIdx > disposedAfterHistoryIdx,
+    'historyRepo.load() 后必须检查 disposed 再执行 markEffectiveNow()',
+  )
+  const tickIdx = indexSrc.indexOf('await scheduler.tick()')
+  const firstStartPendingIdx = indexSrc.indexOf('startPendingTimer()', tickIdx)
+  const catchIdx = indexSrc.indexOf("logError('boot-tick', error)")
+  const catchStartPendingIdx = indexSrc.indexOf('startPendingTimer()', catchIdx)
+  assert.ok(firstStartPendingIdx > tickIdx && catchStartPendingIdx > catchIdx, 'pendingTimer 必须延后至启动初始化完成后（含 .catch 非卸载分支）挂载')
+
+  const alertUiSrc = readFileSync(new URL('../src/client/alert-ui.tsx', import.meta.url), 'utf8')
+  const notOkIdx = alertUiSrc.indexOf('if (!res.ok)')
+  const returnIdx = alertUiSrc.indexOf('return', notOkIdx)
+  const failRefreshIdx = alertUiSrc.indexOf('alertBridge.refreshStatus(fetchStatus, { force: true })', notOkIdx)
+  assert.ok(notOkIdx > 0 && failRefreshIdx > notOkIdx && failRefreshIdx < returnIdx, '悬浮卡重启返回 !res.ok 时应补强刷状态桥')
 })

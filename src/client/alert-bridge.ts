@@ -126,6 +126,7 @@ export function createAlertBridge(options?: {
 
   const onStatus = (status: StatusResponse, nowMs: number = now()): void => {
     generation += 1
+    inflight = null
     const summary = summarizeAlerts({
       health: status.health ?? null,
       history: status.history ?? [],

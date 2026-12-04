@@ -183,11 +183,16 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
 
   ctx.effect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
+    let pendingTimer: ReturnType<typeof setInterval> | null = null
     let disposed = false
     const scheduleNext = (): void => {
       if (disposed) return
       if (timer !== null) clearTimeout(timer)
       timer = setTimeout(() => { void scheduler.tick().finally(scheduleNext) }, Math.max(10, state.config.checkIntervalSeconds) * 1000)
+    }
+    const startPendingTimer = (): void => {
+      if (disposed || pendingTimer !== null) return
+      pendingTimer = setInterval(() => { if (!disposed) void scheduler.settleDrain() }, 60_000)
     }
 
     void (async () => {
@@ -201,6 +206,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       if (disposed) return
       try {
         await historyRepo.load()
+        if (disposed) return
         await scheduler.markEffectiveNow()
       } catch (error) {
         logError('load-history', error)
@@ -220,20 +226,21 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       if (disposed) return
       rescheduleTick = scheduleNext
       scheduleNext()
+      startPendingTimer()
     })().catch((error: unknown) => {
       logError('boot-tick', error)
       if (!disposed) {
         rescheduleTick = scheduleNext
         scheduleNext()
+        startPendingTimer()
       }
     })
 
-    const pendingTimer = setInterval(() => { if (!disposed) void scheduler.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null
       if (timer !== null) clearTimeout(timer)
-      clearInterval(pendingTimer)
+      if (pendingTimer !== null) clearInterval(pendingTimer)
     }
   }, 'dsh-plugin-updater: scheduler')
 }
