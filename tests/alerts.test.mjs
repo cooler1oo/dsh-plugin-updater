@@ -217,3 +217,275 @@ test('ADR-0005 红线守卫: 全插件源码零 Windows 系统级通知调用', 
   }
   walk(srcRoot)
 })
+
+test('findUnresolvedFailures: 排除 restart-required 消除双告警，并稳健处理同毫秒与非法 finishedAt 时间戳', () => {
+  const sameMs = '2026-12-04T10:00:00.500Z'
+  const history = [
+    // 1. restart-required 失败应由重启告警承载，不进入未解决更新失败列表
+    {
+      name: 'pkg-restart',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'failed',
+      status: 'restart-required',
+      trigger: 'manual',
+      finishedAt: '2026-12-04T10:05:00.000Z',
+      failure: { code: 'BUNDLE_IN_USE', message: '文件被占用，需重启 DSH' },
+    },
+    // 2. 同毫秒且按 HistoryRepository 倒序（新记录在前）：succeeded 在前应消除同毫秒 failed
+    {
+      name: 'pkg-same-resolved',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'succeeded',
+      status: 'succeeded',
+      trigger: 'restart-resume',
+      finishedAt: sameMs,
+    },
+    {
+      name: 'pkg-same-resolved',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'failed',
+      status: 'permanent',
+      trigger: 'auto',
+      finishedAt: sameMs,
+      failure: { code: 'E', message: '旧失败' },
+    },
+    // 3. 同毫秒且按倒序：failed 在前、succeeded 在后 -> 仍未解决
+    {
+      name: 'pkg-same-failed',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'failed',
+      status: 'permanent',
+      trigger: 'auto',
+      finishedAt: sameMs,
+      failure: { code: 'E', message: '后发生的失败' },
+    },
+    {
+      name: 'pkg-same-failed',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'succeeded',
+      status: 'succeeded',
+      trigger: 'auto',
+      finishedAt: sameMs,
+    },
+    // 4. 非法 finishedAt 的失败记录不得被静默丢弃
+    {
+      name: 'pkg-bad-ts-fail',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'failed',
+      status: 'permanent',
+      trigger: 'auto',
+      finishedAt: 'not-a-timestamp',
+      failure: { code: 'E', message: '时间戳损坏的失败' },
+    },
+    // 5. 非法 finishedAt 的成功记录不得误消合法时间戳的失败记录
+    {
+      name: 'pkg-bad-ts-succ',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'succeeded',
+      status: 'succeeded',
+      trigger: 'auto',
+      finishedAt: 'invalid-date',
+    },
+    {
+      name: 'pkg-bad-ts-succ',
+      from: '1.0.0',
+      to: '1.1.0',
+      result: 'failed',
+      status: 'retryable',
+      trigger: 'auto',
+      finishedAt: '2026-12-04T09:30:00.000Z',
+      failure: { code: 'E', message: '有效时间戳失败' },
+    },
+  ]
+
+  const unresolved = findUnresolvedFailures(history)
+  assert.deepEqual(
+    unresolved.map((e) => e.name),
+    ['pkg-same-failed', 'pkg-bad-ts-succ', 'pkg-bad-ts-fail'],
+  )
+
+  // 配合 manual restart 汇总时，restart-required 不再产生双告警
+  const summary = summarizeAlerts({
+    history: [history[0]],
+    restart: {
+      name: 'pkg-restart',
+      target: '1.1.0',
+      attempts: 0,
+      phase: 'pending',
+      mode: 'manual',
+      items: [{ packageName: 'pkg-restart', target: '1.1.0' }],
+    },
+    allowRestart: true,
+  })
+  assert.deepEqual(summary.items.map((i) => i.kind), ['manual-restart'])
+})
+
+test('createAlertBridge: 边界 1 — 先开面板无告警，面板打开期间拉回告警，关面板后不回弹悬浮卡', () => {
+  const storage = makeMemoryStorage()
+  const emptyStatus = {
+    snapshot: { checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [] },
+    config: { allowRestart: true, notifyMode: 'all' },
+    health: { checkedAt: '2026-12-04T10:00:00.000Z', ok: true, scannedCount: 2, issues: [] },
+    history: [],
+    restart: null,
+    bootStartedAt: '2026-12-04T10:00:00.000Z',
+    snoozeUntil: null,
+  }
+  const alertStatus = {
+    ...emptyStatus,
+    history: [
+      {
+        name: 'pkg-a',
+        from: '1.0.0',
+        to: '1.1.0',
+        result: 'failed',
+        status: 'permanent',
+        trigger: 'auto',
+        finishedAt: '2026-12-04T10:01:00.000Z',
+        failure: { code: 'E', message: '网络超时' },
+      },
+    ],
+  }
+
+  const bridge = createAlertBridge({ storage })
+  // 1. 先打开面板（此时无告警）
+  bridge.onStatus(emptyStatus)
+  bridge.setPanelOpen(true)
+  assert.equal(bridge.getSnapshot().panelOpen, true)
+  assert.equal(bridge.getSnapshot().suppressedForSession, false)
+
+  // 2. 面板打开期间拉回告警：面板顶部告警卡已展示，须置会话抑制锁且不弹悬浮卡
+  bridge.onStatus(alertStatus)
+  assert.equal(bridge.getSnapshot().summary.hasAlerts, true)
+  assert.equal(bridge.getSnapshot().toastVisible, false)
+  assert.equal(bridge.getSnapshot().suppressedForSession, true)
+
+  // 3. 关闭面板后再收到轮询状态：悬浮卡绝不回弹，但侧栏红点（hasAlerts）保持
+  bridge.setPanelOpen(false)
+  bridge.onStatus(alertStatus)
+  assert.equal(bridge.getSnapshot().toastVisible, false, '面板内已看过告警，关面板后不得回弹悬浮卡')
+  assert.equal(bridge.getSnapshot().summary.hasAlerts, true)
+})
+
+test('createAlertBridge: 边界 2 — 开机已在持久化勿扰期不提前置会话锁，到期或手动解除后恢复弹出 1 次并写单键 localStorage', () => {
+  const alertBase = {
+    snapshot: { checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [] },
+    config: { allowRestart: true, notifyMode: 'all' },
+    health: { checkedAt: '2026-12-04T10:00:00.000Z', ok: true, scannedCount: 2, issues: [] },
+    history: [
+      {
+        name: 'pkg-a',
+        from: '1.0.0',
+        to: '1.1.0',
+        result: 'failed',
+        status: 'permanent',
+        trigger: 'auto',
+        finishedAt: '2026-12-04T09:00:00.000Z',
+        failure: { code: 'E', message: '下载失败' },
+      },
+    ],
+    restart: null,
+    bootStartedAt: '2026-12-04T10:00:00.321Z',
+    snoozeUntil: '2026-12-04T12:00:00.000Z',
+  }
+
+  // 子场景 A：开机本就处于持久化勿扰期 → 勿扰自然到期后恢复弹出 1 次并写单键 localStorage
+  const storageExpire = makeMemoryStorage()
+  const tBoot = Date.parse('2026-12-04T10:00:00.000Z')
+  const tExpired = Date.parse('2026-12-04T12:00:01.000Z')
+  const bExpire = createAlertBridge({ storage: storageExpire, now: () => tBoot })
+
+  bExpire.onStatus(alertBase, tBoot)
+  assert.equal(bExpire.getSnapshot().toastVisible, false)
+  assert.equal(bExpire.getSnapshot().suppressedForSession, false, '未实际展示过悬浮卡，不得提前置会话锁')
+  assert.equal(storageExpire.map.size, 0)
+
+  bExpire.onStatus(alertBase, tExpired)
+  assert.equal(bExpire.getSnapshot().toastVisible, true, '持久化勿扰到期后应按规格恢复弹出 1 次')
+  assert.equal(storageExpire.map.size, 1)
+  assert.equal(storageExpire.getItem(ALERT_STORAGE_KEY), '2026-12-04T10:00:00.000Z')
+
+  // 关闭后同启动周期不再重复弹出
+  bExpire.dismissToast()
+  bExpire.onStatus(alertBase, tExpired + 10_000)
+  assert.equal(bExpire.getSnapshot().toastVisible, false)
+
+  // 子场景 B：开机本就处于持久化勿扰期 → 手动解除勿扰后恢复弹出 1 次并写单键 localStorage
+  const storageClear = makeMemoryStorage()
+  const bClear = createAlertBridge({ storage: storageClear, now: () => tBoot })
+
+  bClear.onStatus(alertBase, tBoot)
+  assert.equal(bClear.getSnapshot().toastVisible, false)
+  assert.equal(bClear.getSnapshot().suppressedForSession, false)
+  assert.equal(storageClear.map.size, 0)
+
+  bClear.onStatus({ ...alertBase, snoozeUntil: null }, tBoot + 5_000)
+  assert.equal(bClear.getSnapshot().toastVisible, true, '手动解除开机持久化勿扰后应恢复弹出 1 次')
+  assert.equal(storageClear.map.size, 1)
+  assert.equal(storageClear.getItem(ALERT_STORAGE_KEY), '2026-12-04T10:00:00.000Z')
+})
+
+test('createAlertBridge: patchStatus 即时同步体检与勿扰状态，且多方 ensurePolling 共享单一轮询', async () => {
+  const storage = makeMemoryStorage()
+  const nowMs = Date.parse('2026-12-04T10:00:00.000Z')
+  const bridge = createAlertBridge({ storage, now: () => nowMs })
+  const baseStatus = {
+    snapshot: { checkedAt: '2026-12-04T10:00:00.000Z', total: 1, items: [] },
+    config: { allowRestart: true, notifyMode: 'all' },
+    health: {
+      checkedAt: '2026-12-04T10:00:00.000Z',
+      ok: false,
+      scannedCount: 1,
+      issues: [{ kind: 'broken-package', name: 'pkg-x', message: '目录残缺', fixable: true, fixHint: '重装' }],
+    },
+    history: [],
+    restart: null,
+    bootStartedAt: '2026-12-04T10:00:00.000Z',
+    snoozeUntil: null,
+  }
+
+  // 无基础 status 时 patchStatus 安全空操作，不抛错
+  bridge.patchStatus({ snoozeUntil: '2026-12-04T12:00:00.000Z' }, nowMs)
+  assert.equal(bridge.getSnapshot().status, null)
+
+  let notifications = 0
+  const unsub = bridge.subscribe(() => { notifications += 1 })
+  bridge.onStatus(baseStatus, nowMs)
+  assert.equal(bridge.getSnapshot().summary.hasAlerts, true)
+
+  // 面板内「重新体检」发现恢复健康 → patchStatus 即时消除侧栏红点（hasAlerts=false）
+  const healthyReport = { checkedAt: '2026-12-04T10:05:00.000Z', ok: true, scannedCount: 1, issues: [] }
+  bridge.patchStatus({ health: healthyReport }, nowMs)
+  assert.equal(bridge.getSnapshot().summary.hasAlerts, false)
+  assert.equal(bridge.getSnapshot().status?.health?.ok, true)
+
+  // 面板内「切换勿扰」→ patchStatus 即时同步勿扰态
+  bridge.patchStatus({ snoozeUntil: '2026-12-04T12:00:00.000Z' }, nowMs)
+  assert.equal(bridge.getSnapshot().status?.snoozeUntil, '2026-12-04T12:00:00.000Z')
+  bridge.patchStatus({ snoozeUntil: null }, nowMs)
+  assert.equal(bridge.getSnapshot().status?.snoozeUntil, null)
+  assert.ok(notifications >= 4)
+  unsub()
+
+  // 多个调用方（Overlay / Icon / Panel）调用 ensurePolling 只启动一路轮询
+  let fetchCount = 0
+  const fetcher = async () => {
+    fetchCount += 1
+    return baseStatus
+  }
+  const stop1 = bridge.ensurePolling(fetcher, 60_000)
+  const stop2 = bridge.ensurePolling(fetcher, 60_000)
+  const stop3 = bridge.ensurePolling(fetcher, 60_000)
+  await Promise.resolve()
+  assert.equal(fetchCount, 1, '多方挂载 ensurePolling 只能共享单一轮询，不得重复触发')
+  stop1()
+  stop2()
+  stop3()
+})

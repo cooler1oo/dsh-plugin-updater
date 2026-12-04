@@ -113,7 +113,7 @@ test('diagnoseProfileHealth: 无法读取 profile 时安全返回错误报告', 
   assert.ok(typeof report.error === 'string' && report.error.length > 0)
 })
 
-test('createHealthController: 短 TTL 缓存命中/过期、force 强刷、只读无写盘', () => {
+test('createHealthController: 短 TTL 缓存命中/过期、force 强刷、只读无写盘', async () => {
   let clock = 1_000_000
   let readDepsCount = 0
   let restoreCalls = 0
@@ -134,24 +134,24 @@ test('createHealthController: 短 TTL 缓存命中/过期、force 强刷、只�
     },
   })
 
-  const r1 = ctrl.scan()
+  const r1 = await ctrl.scan()
   assert.equal(r1.ok, true)
   assert.equal(readDepsCount, 1)
 
   // TTL 内命中缓存，不重扫
   clock += 5_000
-  const r2 = ctrl.scan()
+  const r2 = await ctrl.scan()
   assert.equal(r2.checkedAt, r1.checkedAt)
   assert.equal(readDepsCount, 1)
 
   // force=true 绕过缓存强制重扫
-  const r3 = ctrl.scan({ force: true })
+  const r3 = await ctrl.scan({ force: true })
   assert.equal(readDepsCount, 2)
   assert.notEqual(r3.checkedAt, r1.checkedAt)
 
   // 超过 TTL 后自动重扫
   clock += 11_000
-  ctrl.scan()
+  await ctrl.scan()
   assert.equal(readDepsCount, 3)
 
   // 只读体检全程零写入
@@ -196,7 +196,7 @@ test('createHealthController: 一键修复三类异常、自动失效缓存并�
   })
 
   // 先填满缓存（此时存在 3 项异常）
-  const cachedBefore = ctrl.scan()
+  const cachedBefore = await ctrl.scan()
   assert.equal(cachedBefore.issues.length, 3)
 
   // 并发触发两次 repair：第二次应被互斥锁拦截
@@ -221,7 +221,7 @@ test('createHealthController: 一键修复三类异常、自动失效缓存并�
   assert.ok(ops.some((op) => op.startsWith('restore:')))
 
   // 修复成功后缓存已失效，常规 scan() 立刻看到健康状态
-  assert.equal(ctrl.scan().ok, true)
+  assert.equal((await ctrl.scan()).ok, true)
 })
 
 function makeRouter(healthCtrl) {

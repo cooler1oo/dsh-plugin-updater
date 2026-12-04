@@ -319,3 +319,66 @@ test('HTTP 路由: GET /status 返回 snoozeUntil，POST /snooze 校验同源与
   const st2 = await call('GET', '/plugins/dsh-plugin-updater/status')
   assert.equal(st2.json.snoozeUntil, null)
 })
+
+test('domain/snooze 原子语义: save() 抛错不污染内存态，且延迟 load() 不覆盖期间的开启或解除操作', async () => {
+  const clock = Date.parse('2026-12-04T10:00:00.000Z')
+  const staleUntil = new Date(clock + 30 * 60_000).toISOString()
+
+  // 1. save() 抛错时不污染内存状态（开启失败保持未勿扰；已开启后解除失败保持仍勿扰）
+  let shouldFailSave = true
+  let persisted = { snoozeUntil: null }
+  const flakyStore = {
+    async load() { return { ...persisted } },
+    async save(state) {
+      if (shouldFailSave) throw new Error('disk full')
+      persisted = { ...state }
+    },
+  }
+  const repo1 = createSnoozeRepository(flakyStore, () => clock)
+  await assert.rejects(() => repo1.activate(), /disk full/)
+  assert.equal(repo1.isActive(), false, 'activate 落盘失败不得污染内存态为勿扰')
+  assert.equal(repo1.until(), null)
+
+  shouldFailSave = false
+  const activeUntil = await repo1.activate()
+  assert.equal(repo1.isActive(), true)
+  assert.equal(repo1.until(), activeUntil)
+
+  shouldFailSave = true
+  await assert.rejects(() => repo1.clear(), /disk full/)
+  assert.equal(repo1.isActive(), true, 'clear 落盘失败不得污染内存态为未勿扰')
+  assert.equal(repo1.until(), activeUntil)
+
+  // 2. 延迟完成的 load() 返回旧值（null）不得覆盖期间成功的 activate()
+  let resolveSlowLoad1
+  let saved2 = { snoozeUntil: null }
+  const slowStore1 = {
+    load: () => new Promise((resolve) => { resolveSlowLoad1 = resolve }),
+    save: async (state) => { saved2 = { ...state } },
+  }
+  const repo2 = createSnoozeRepository(slowStore1, () => clock)
+  const pendingLoad1 = repo2.load()
+  const activated = await repo2.activate()
+  resolveSlowLoad1({ snoozeUntil: null })
+  const loadResult1 = await pendingLoad1
+  assert.equal(repo2.isActive(), true, '延迟 load() 不得覆盖期间的 activate()')
+  assert.equal(repo2.until(), activated)
+  assert.equal(loadResult1, activated)
+  assert.equal(saved2.snoozeUntil, activated)
+
+  // 3. 延迟完成的 load() 返回旧值（未过期时间戳）不得覆盖期间成功的 clear()
+  let resolveSlowLoad2
+  const slowStore2 = {
+    load: () => new Promise((resolve) => { resolveSlowLoad2 = resolve }),
+    save: async () => {},
+  }
+  const repo3 = createSnoozeRepository(slowStore2, () => clock)
+  await repo3.activate()
+  const pendingLoad2 = repo3.load()
+  await repo3.clear()
+  resolveSlowLoad2({ snoozeUntil: staleUntil })
+  const loadResult2 = await pendingLoad2
+  assert.equal(repo3.isActive(), false, '延迟 load() 不得覆盖期间的 clear()')
+  assert.equal(repo3.until(), null)
+  assert.equal(loadResult2, null)
+})

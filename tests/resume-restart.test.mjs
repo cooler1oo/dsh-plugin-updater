@@ -412,3 +412,114 @@ test('settleDrain 市场排队成功收尾后通过 onUpdateSucceeded 清理策�
   assert.equal(await coordinator.settleDrain(), true)
   assert.deepEqual(policyRepo.get('pkg-fail'), { skipVersion: '2.0.0', approvedMajorVersion: 2 })
 })
+
+import { findUnresolvedFailures } from '../lib/test/shared/alerts.js'
+
+test('重启后已由市场装好短路分支: 存在旧失败时补写 restart-resume 成功历史并消除旧失败告警；直装已有成功记录时不重复追加', async () => {
+  // 场景 A：重启前存在未解决失败告警，重启后市场已装好目标版本 -> 补写终态 succeeded + restart-resume，旧失败告警随之消除
+  const oldFail = {
+    name: 'pkg-a',
+    from: '1.0.0',
+    to: '2.0.0',
+    result: 'failed',
+    status: 'permanent',
+    trigger: 'auto',
+    finishedAt: '2026-12-02T02:50:00.000Z',
+    failure: { code: 'E_OLD', message: '旧更新失败' },
+  }
+  const envA = await makeEnv({
+    installed: { 'pkg-a': '2.0.0' },
+    history: [oldFail],
+  })
+  assert.equal(findUnresolvedFailures(envA.history.entries).length, 1)
+
+  await schedule(envA.restartStore, 'pkg-a', '2.0.0')
+  await envA.coordinator.advanceRestart(false)
+  envA.boot.value = 'boot-B'
+  await envA.coordinator.advanceRestart(true)
+
+  assert.equal(await envA.restartStore.load(), null)
+  assert.equal(envA.history.entries.length, 2, '应补写一条 restart-resume 成功记录')
+  assert.equal(envA.history.entries[0].name, 'pkg-a')
+  assert.equal(envA.history.entries[0].to, '2.0.0')
+  assert.equal(envA.history.entries[0].result, 'succeeded')
+  assert.equal(envA.history.entries[0].status, 'succeeded')
+  assert.equal(envA.history.entries[0].trigger, 'restart-resume')
+  assert.equal(findUnresolvedFailures(envA.history.entries).length, 0, '补写成功历史后旧失败告警应随之消除')
+
+  // 场景 B：直装重启链路（历史已有对应 (name, target) 的 succeeded 记录且无未解决失败）-> 不得重复追加历史
+  const existingDirect = {
+    name: 'pkg-a',
+    from: '1.0.0',
+    to: '2.0.0',
+    result: 'succeeded',
+    status: 'succeeded',
+    trigger: 'manual',
+    finishedAt: '2026-12-02T02:55:00.000Z',
+    note: `直装成功，${RESTART_NOTE}`,
+    needsRestart: true,
+  }
+  const envB = await makeEnv({
+    installed: { 'pkg-a': '2.0.0' },
+    history: [existingDirect],
+  })
+  await schedule(envB.restartStore, 'pkg-a', '2.0.0')
+  await envB.coordinator.advanceRestart(false)
+  envB.boot.value = 'boot-B'
+  await envB.coordinator.advanceRestart(true)
+
+  assert.equal(await envB.restartStore.load(), null)
+  assert.equal(envB.history.entries.length, 1, '直装已有对应 (name, target) 成功记录且无未解决失败时不得重复追加')
+})
+
+test('settleDrain 勿扰门控收拢在 DeferredCoordinator 内部：勿扰期内跳过结算，解除后恢复', async () => {
+  let snoozed = true
+  const pendingStore = createMemoryStore()
+  const restartStore = createMemoryStore()
+  const state = new UpdaterState({ ...DEFAULT_CONFIG, allowRestart: true })
+  const history = createHistoryRepository(createHistoryMemStore([]))
+  await history.load()
+
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => state.snapshot,
+        operationState: async () => ({ state: 'succeeded', installedVersion: '2.0.0' }),
+        installedVersions: async () => ({ 'pkg-d': '2.0.0' }),
+        waitReady: async () => true,
+      },
+      pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+      profile: {
+        readDependency: () => '1.0.0',
+        hasPackage: () => true,
+        hostActions: () => ({
+          currentBoot: async () => 'boot-A',
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          runUpdate: async () => ({ ok: true }),
+          enablePlugin: async () => ({ ok: true }),
+        }),
+      },
+    },
+    history,
+    state,
+    stores: { pending: pendingStore, restart: restartStore },
+    runUpdate: async () => ({ ok: true }),
+    isSnoozed: () => snoozed,
+    bootStartedAt: () => BOOT,
+    log: () => {},
+  })
+
+  await coordinator.queue.register({
+    name: 'pkg-d', target: '2.0.0', source: 'drain', operationId: 'op-d', from: '1.0.0', note: '排队',
+  })
+
+  assert.equal(await coordinator.settleDrain(), false, '勿扰期内 settleDrain 应在协调器内部被跳过')
+  assert.notEqual(await pendingStore.load(), null)
+
+  snoozed = false
+  assert.equal(await coordinator.settleDrain(), true, '解除勿扰后 settleDrain 应正常结算')
+  assert.equal(await pendingStore.load(), null)
+  assert.equal(history.entries[0]?.result, 'succeeded')
+})
