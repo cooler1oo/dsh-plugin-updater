@@ -1,6 +1,6 @@
 /**
  * 自动化端到端 E2E 验证脚本：
- * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果（19/19 场景）。
+ * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果（21/21 场景）。
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 const { filterHistoryEntries, buildHistoryMarkdown } = await import('../lib/test/shared/history-export.js')
 const { computePluginStability } = await import('../lib/test/shared/stability.js')
 const { buildDiagnosticsMarkdown } = await import('../lib/test/shared/diagnostics-export.js')
-const { summarizeAlerts, findUnresolvedFailures } = await import('../lib/test/shared/alerts.js')
+const { ALERT_STORAGE_KEY, summarizeAlerts, findUnresolvedFailures } = await import('../lib/test/shared/alerts.js')
+const { createAlertBridge } = await import('../lib/test/client/alert-bridge.js')
 
 const hostScript = fileURLToPath(new URL('./e2e-host.mjs', import.meta.url))
 const child = spawn(process.execPath, [hostScript], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -667,6 +668,59 @@ try {
   })
   assert.equal(summary1.hasAlerts, true)
 
+  // 19b. 实例化真实前端 createAlertBridge，用 live host 的真实 status 验证每启动单键去重与会话抑制锁
+  const makeMemoryStorage = () => {
+    const store = new Map()
+    return {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => { store.set(k, String(v)) },
+    }
+  }
+  const storage19 = makeMemoryStorage()
+  const bridge19 = createAlertBridge({ storage: storage19 })
+  bridge19.onStatus(stAlert1.json)
+  assert.equal(bridge19.getSnapshot().summary.hasAlerts, true, '真实状态桥应汇总出告警')
+  assert.equal(bridge19.getSnapshot().toastVisible, true, '首次拉回告警应弹出悬浮推送卡片')
+  assert.equal(
+    storage19.getItem(ALERT_STORAGE_KEY),
+    stAlert1.json.bootStartedAt,
+    '弹出后应按整秒 bootStartedAt 写入单键 localStorage 去重',
+  )
+
+  // 打开面板隐去悬浮卡并锁死本次会话，关面板后再推同批状态不得回弹
+  bridge19.setPanelOpen(true)
+  assert.equal(bridge19.getSnapshot().toastVisible, false)
+  assert.equal(bridge19.getSnapshot().suppressedForSession, true)
+  bridge19.setPanelOpen(false)
+  bridge19.onStatus(stAlert1.json)
+  assert.equal(bridge19.getSnapshot().toastVisible, false, '会话抑制锁生效后关闭面板不得回弹悬浮卡')
+
+  // 同一次启动内新建状态桥（模拟刷新页面）共享 localStorage 单键，不重复弹窗
+  const bridgeSameBoot = createAlertBridge({ storage: storage19 })
+  bridgeSameBoot.onStatus(stAlert1.json)
+  assert.equal(bridgeSameBoot.getSnapshot().toastVisible, false, '同一 bootStartedAt 内单键去重不得重复弹窗')
+
+  // 边界 1：先开面板再拉回告警，关闭面板后不得回弹
+  const bridgeBoundary1 = createAlertBridge({ storage: makeMemoryStorage() })
+  bridgeBoundary1.setPanelOpen(true)
+  bridgeBoundary1.onStatus(stAlert1.json)
+  assert.equal(bridgeBoundary1.getSnapshot().toastVisible, false)
+  assert.equal(bridgeBoundary1.getSnapshot().suppressedForSession, true)
+  bridgeBoundary1.setPanelOpen(false)
+  bridgeBoundary1.onStatus(stAlert1.json)
+  assert.equal(bridgeBoundary1.getSnapshot().toastVisible, false, '先开面板后拉回告警，关面板后不得回弹')
+
+  // 边界 2：开机已在持久化勿扰期时不提前锁死会话，解除勿扰后应恢复弹出 1 次
+  const storageBoundary2 = makeMemoryStorage()
+  const bridgeBoundary2 = createAlertBridge({ storage: storageBoundary2 })
+  const futureSnooze = new Date(Date.now() + 3_600_000).toISOString()
+  bridgeBoundary2.onStatus({ ...stAlert1.json, snoozeUntil: futureSnooze })
+  assert.equal(bridgeBoundary2.getSnapshot().toastVisible, false, '勿扰期内不得弹出悬浮卡')
+  assert.equal(bridgeBoundary2.getSnapshot().suppressedForSession, false, '开机已在勿扰期不得提前置会话抑制锁')
+  bridgeBoundary2.onStatus({ ...stAlert1.json, snoozeUntil: null })
+  assert.equal(bridgeBoundary2.getSnapshot().toastVisible, true, '解除勿扰后应恢复弹出 1 次悬浮卡')
+  assert.equal(storageBoundary2.getItem(ALERT_STORAGE_KEY), stAlert1.json.bootStartedAt)
+
   // 给 pkg-alert 写入更晚的终态 succeeded -> pkg-alert 失败告警消除
   await new Promise((resolve) => setTimeout(resolve, 15))
   await req('/e2e/seed-history?name=pkg-alert&count=1&result=succeeded&trigger=auto&note=更新成功')
@@ -674,7 +728,69 @@ try {
   const unresolved2 = findUnresolvedFailures(stAlert2.json.history)
   assert.equal(unresolved2.some((e) => e.name === 'pkg-alert'), false, '更新的终态 succeeded 应消除 pkg-alert 的失败告警')
 
-  console.log('E2E ALL PASSED: 19/19 end-to-end scenarios verified against live host', baseUrl)
+  // 20. 跨模块联动（#74/#77）：待重启解锁插件不被 /health 误报为「启用清单丢失」，也不会被 /health-repair 写回启用清单
+  await req('/e2e/seed-restart?phase=pending&mode=manual&name=pkg-b&target=1.2.0')
+  const injPending = await req('/e2e/inject-health?mode=pending-restart')
+  assert.equal(injPending.status, 200)
+
+  const healthPending = await req('/plugins/dsh-plugin-updater/health')
+  assert.equal(healthPending.status, 200)
+  assert.equal(healthPending.json.ok, false)
+  assert.deepEqual(
+    healthPending.json.issues.map((i) => `${i.name}:${i.kind}`),
+    ['pkg-c:missing-bundle'],
+    '待重启中的 pkg-b 不得被 /health 误报，仅真实丢失清单的 pkg-c 应报出',
+  )
+
+  const repairPending = await req('/plugins/dsh-plugin-updater/health-repair', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+  })
+  assert.equal(repairPending.status, 200)
+  assert.equal(repairPending.json.ok, true)
+  assert.equal(repairPending.json.repaired, 1)
+  assert.equal(repairPending.json.report.ok, true)
+
+  const stateAfterPendingRepair = await req('/e2e/state')
+  assert.ok(stateAfterPendingRepair.json.enabledBundles.includes('pkg-c'), '真实丢失的 pkg-c 应被补回启用清单')
+  assert.equal(
+    stateAfterPendingRepair.json.enabledBundles.includes('pkg-b'),
+    false,
+    '待重启中的 pkg-b 绝不可被 /health-repair 写回启用清单',
+  )
+  await req('/plugins/dsh-plugin-updater/restart-dismiss', { method: 'POST' })
+
+  // 21. 跨模块联动（#74/#77）：/health-repair 与更新操作撞共享写锁（验证跨控制器互斥与锁释放后恢复可用）
+  await req('/e2e/inject-health')
+  await req('/e2e/publish?name=pkg-a&target=1.5.0')
+
+  const updateInFlight = req('/plugins/dsh-plugin-updater/update', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'pkg-a' }),
+  })
+  // 等待更新请求进入 pnpm.install（400ms）并持锁后，发起 /health-repair 撞共享写锁
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  const repairContended = await req('/plugins/dsh-plugin-updater/health-repair', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+  })
+  assert.equal(repairContended.status, 200)
+  assert.equal(repairContended.json.ok, false, '更新进行中时 /health-repair 必须被共享写锁拦截')
+  assert.equal(repairContended.json.busy, true, '撞共享写锁时应返回 busy: true')
+  assert.match(repairContended.json.message, /正在执行更新、回退或健康修复/)
+
+  const updateDone = await updateInFlight
+  assert.equal(updateDone.status, 200)
+  assert.equal(updateDone.json.ok, true, '持锁的更新请求应正常完成')
+
+  // 共享写锁释放后，再次调用 /health-repair 应正常执行成功
+  const repairAfterLock = await req('/plugins/dsh-plugin-updater/health-repair', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+  })
+  assert.equal(repairAfterLock.status, 200)
+  assert.equal(repairAfterLock.json.ok, true, '共享写锁释放后 /health-repair 应正常完成')
+  assert.notEqual(repairAfterLock.json.busy, true)
+  assert.equal(repairAfterLock.json.report.ok, true)
+  await req('/plugins/dsh-plugin-updater/restart-dismiss', { method: 'POST' })
+
+  console.log('E2E ALL PASSED: 21/21 end-to-end scenarios verified against live host', baseUrl)
 } finally {
   child.kill()
 }

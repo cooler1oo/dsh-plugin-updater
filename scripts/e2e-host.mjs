@@ -28,7 +28,8 @@ const { createSnoozeRepository } = await import('../lib/test/domain/snooze.js')
 const { createHealthController } = await import('../lib/test/app/health.js')
 const { normalizeBootStartedAt } = await import('../lib/test/shared/alerts.js')
 const { createRollbackController } = await import('../lib/test/app/rollback.js')
-const { createDeferredQueue } = await import('../lib/test/domain/deferred.js')
+const { createDeferredQueue, restartItemsOf } = await import('../lib/test/domain/deferred.js')
+const { createWriteLock } = await import('../lib/test/app/write-lock.js')
 const { schedule } = await import('../lib/test/domain/restart-machine.js')
 const { createDeferredCoordinator } = await import('../lib/test/app/deferred-coordinator.js')
 const { createUpdateScheduler } = await import('../lib/test/app/scheduler.js')
@@ -128,9 +129,15 @@ await policyRepo.load()
 const snoozeStore = createSnoozeStore()
 let snoozeRepo = createSnoozeRepository(snoozeStore)
 await snoozeRepo.load()
+const writeLock = createWriteLock()
 const healthController = createHealthController({
   profile: profileFile,
   pnpm,
+  writeLock,
+  pendingRestartNames: async () => {
+    const saved = await restartStore.load()
+    return saved === null ? [] : restartItemsOf(saved).map((item) => item.packageName)
+  },
   ttlMs: 10_000,
   log: (message) => { events.push('log:' + message) },
 })
@@ -145,6 +152,8 @@ const rollback = createRollbackController({
   pnpm,
   history: historyRepo,
   deferred: deferredQueue,
+  writeLock,
+  invalidateHealth: () => healthController.invalidate(),
 })
 const runUpdate = createRunUpdate({
   state,
@@ -160,7 +169,10 @@ const coordinator = createDeferredCoordinator({
   stores: { pending: pendingStore, restart: restartStore },
   queue: deferredQueue,
   runUpdate,
-  onUpdateSucceeded: policyRepo.onUpdateSucceeded,
+  onUpdateSucceeded: async (pkgName, installedVersion) => {
+    await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
+    healthController.invalidate()
+  },
   isSnoozed: () => snoozeRepo.isActive(),
   bootStartedAt: () => bootStartedAt,
   log: (message) => { events.push('log:' + message) },
@@ -174,6 +186,8 @@ const scheduler = createUpdateScheduler({
   snooze: { isActive: (nowMs) => snoozeRepo.isActive(nowMs) },
   coordinator,
   runUpdate,
+  writeLock,
+  invalidateHealth: () => healthController.invalidate(),
   bootStartedAt: () => bootStartedAt,
   log: (message) => { events.push('log:' + message) },
   onError: (where, error) => { events.push(`error:${where}:${String(error)}`) },
@@ -285,7 +299,11 @@ function mountAll() {
     health: (opts) => healthController.scan(opts),
     repairHealth: () => healthController.repair(),
     snoozeUntil: () => snoozeRepo.until(),
-    setSnooze: async (action) => action === 'enable' ? await snoozeRepo.activate() : (await snoozeRepo.clear(), null),
+    setSnooze: async (action) => {
+      if (action === 'enable') return await snoozeRepo.activate()
+      await snoozeRepo.clear()
+      return null
+    },
     rollback: (name, version) => rollback.rollbackManual(name, version),
     rollbackVersions: (name) => rollback.options(name),
     changelog: (name, target, from) => changelogClient.fetch(name, target, from),
@@ -345,6 +363,7 @@ const server = createServer((req, res) => {
         snapshot: state.snapshot,
         snoozeUntil: snoozeRepo.until(),
         healthScanReads,
+        enabledBundles: [...enabledBundles],
       }))
       return
     }
@@ -411,20 +430,35 @@ const server = createServer((req, res) => {
       return
     }
     if (url.pathname === '/e2e/inject-health') {
-      // 注入三类异常：pkg-a 满足 ^1.0.0（不误报）、pkg-b 启用清单丢失 + 版本不符、pkg-c 包目录残缺
-      declaredDeps = {
-        'pkg-a': '^1.0.0',
-        'pkg-b': '~1.5.0',
-        'pkg-c': '1.3.0',
+      const mode = url.searchParams.get('mode') || 'default'
+      if (mode === 'pending-restart') {
+        // 跨模块联动场景：pkg-b 与 pkg-c 均不在启用清单中，但 pkg-b 正处于待重启队列，不应被误报也不应被写回
+        declaredDeps = {
+          'pkg-a': '^1.0.0',
+          'pkg-b': '1.2.0',
+          'pkg-c': '1.3.0',
+        }
+        installed['pkg-a'] = '1.1.0'
+        installed['pkg-b'] = '1.2.0'
+        installed['pkg-c'] = '1.3.0'
+        enabledBundles = ['pkg-a']
+        brokenPackages.clear()
+      } else {
+        // 注入三类异常：pkg-a 满足 ^1.0.0（不误报）、pkg-b 启用清单丢失 + 版本不符、pkg-c 包目录残缺
+        declaredDeps = {
+          'pkg-a': '^1.0.0',
+          'pkg-b': '~1.5.0',
+          'pkg-c': '1.3.0',
+        }
+        installed['pkg-a'] = '1.1.0'
+        installed['pkg-b'] = '1.1.0'
+        enabledBundles = ['pkg-a', 'pkg-c']
+        brokenPackages.clear()
+        brokenPackages.add('pkg-c')
       }
-      installed['pkg-a'] = '1.1.0'
-      installed['pkg-b'] = '1.1.0'
-      enabledBundles = ['pkg-a', 'pkg-c']
-      brokenPackages.clear()
-      brokenPackages.add('pkg-c')
       healthController.invalidate()
       res.writeHead(200, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ ok: true }))
+      res.end(JSON.stringify({ ok: true, mode }))
       return
     }
     if (url.pathname === '/e2e/reload-snooze') {
