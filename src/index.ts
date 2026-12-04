@@ -5,10 +5,12 @@
  * 所有副作用都挂在 `ctx.effect` 上，插件卸载时一并清理。
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { normalizeBootStartedAt } from './shared/alerts.ts'
 import type { UpdaterConfig } from './shared/types.ts'
 import { createDeferredQueue } from './domain/deferred.ts'
 import { createHistoryRepository } from './domain/history.ts'
 import { createPolicyRepository } from './domain/policy.ts'
+import { createSnoozeRepository } from './domain/snooze.ts'
 import { schedule } from './domain/restart-machine.ts'
 import { UpdaterState } from './domain/state.ts'
 import {
@@ -22,9 +24,11 @@ import { createHistoryStore } from './infra/history-store.ts'
 import { logError, logInfo, readLogTail } from './infra/log.ts'
 import { setMarketPort } from './infra/market.ts'
 import { createPolicyStore } from './infra/policy-store.ts'
+import { createSnoozeStore } from './infra/snooze-store.ts'
 import { readRegistry } from './infra/pnpm-update.ts'
 import { createAdapters } from './app/adapters.ts'
 import { createDeferredCoordinator } from './app/deferred-coordinator.ts'
+import { createHealthController } from './app/health.ts'
 import { createRollbackController } from './app/rollback.ts'
 import { mountRoutes } from './app/routes.ts'
 import { createUpdateScheduler } from './app/scheduler.ts'
@@ -45,8 +49,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const state = new UpdaterState(configStore.load(config))
   const historyRepo = createHistoryRepository(createHistoryStore())
   const policyRepo = createPolicyRepository(createPolicyStore())
+  const snoozeRepo = createSnoozeRepository(createSnoozeStore())
+  const snoozeLoaded = snoozeRepo.load().catch((error: unknown) => { logError('load-snooze', error); return null })
   const adapters = { ...createAdapters(), history: historyRepo }
-  const bootStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString()
+  const bootStartedAt = normalizeBootStartedAt(Date.now() - process.uptime() * 1000)
   const changelog = createChangelogClient({
     registryOf: readRegistry,
     readLocalChangelog: readLocalPackageChangelog,
@@ -59,6 +65,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     drain: pendingStore,
     restart: { register: (pkgName, target, mode) => schedule(restartStore, pkgName, target, mode) },
   })
+
+  const healthController = createHealthController({ profile: adapters.profile, pnpm: adapters.pnpm, log: logInfo })
 
   const rollback = createRollbackController({
     market: adapters.market,
@@ -77,6 +85,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     queue: deferredQueue,
     runUpdate,
     onUpdateSucceeded: policyRepo.onUpdateSucceeded,
+    isSnoozed: () => snoozeRepo.isActive(),
     bootStartedAt: () => bootStartedAt,
     log: logInfo,
     onError: logError,
@@ -87,6 +96,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     market: adapters.market,
     history: historyRepo,
     policies: policyRepo,
+    snooze: snoozeRepo,
     coordinator,
     runUpdate,
     bootStartedAt: () => bootStartedAt,
@@ -109,6 +119,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         updateAll: scheduler.updateAll,
         restartNow: scheduler.restartNow,
         dismissRestart: scheduler.dismissRestart,
+        health: (opts) => healthController.scan(opts),
+        repairHealth: () => healthController.repair(),
+        snoozeUntil: () => snoozeRepo.until(),
+        setSnooze: async (action) => action === 'enable' ? await snoozeRepo.activate() : (await snoozeRepo.clear(), null),
         rollback: (pkgName, version) => rollback.rollbackManual(pkgName, version),
         rollbackVersions: (pkgName) => rollback.options(pkgName),
         changelog: async (pkgName, target, from) => await changelog.fetch(pkgName, target, from),
@@ -137,7 +151,9 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   })
 
   ctx.effect(() => {
-    void coordinator.advanceRestart(true).catch((error: unknown) => { logError('restart-resume', error) })
+    void snoozeLoaded
+      .then(() => coordinator.advanceRestart(true))
+      .catch((error: unknown) => { logError('restart-resume', error) })
     return () => undefined
   }, 'dsh-plugin-updater: restart-resume')
 
@@ -152,6 +168,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     rescheduleTick = scheduleNext
 
     void (async () => {
+      await snoozeLoaded
       try {
         await policyRepo.load()
       } catch (error) {
@@ -172,7 +189,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       scheduleNext()
     })
 
-    const pendingTimer = setInterval(() => { void coordinator.settleDrain() }, 60_000)
+    const pendingTimer = setInterval(() => { if (!snoozeRepo.isActive()) void coordinator.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null

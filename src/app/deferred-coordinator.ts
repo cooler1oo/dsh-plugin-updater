@@ -148,6 +148,8 @@ export interface DeferredCoordinatorDeps {
   runUpdate: DeferredRunUpdate
   /** 跨重启或市场排队收尾成功后的窄回调（默认无操作以兼容旧测试）。 */
   onUpdateSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
+  /** 当前是否处于持久化临时勿扰期（仅阻断 pending 阶段自动重启，绝不阻断跨重启收尾）。 */
+  isSnoozed?: () => boolean
   bootStartedAt: () => string
   log: (message: string) => void
   onError?: (where: string, error: unknown) => void
@@ -271,7 +273,7 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (waitForReady) await adapters.market.waitReady()
       let saved = await stores.restart.load()
       if (saved === null) {
-        if (!state.config.allowRestart) return
+        if (!state.config.allowRestart || deps.isSnoozed?.() === true) return
         await claimOrphan()
         saved = await stores.restart.load()
         if (saved === null) return
@@ -284,6 +286,10 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         if (restartModeOf(saved) === 'manual') return
         if (!state.config.allowRestart) {
           log(`重启后更新待办（${formatRestartItems(saved)}）：配置禁止自动重启，等你手动重启`)
+          return
+        }
+        if (deps.isSnoozed?.() === true) {
+          log(`重启后更新待办（${formatRestartItems(saved)}）：当前处于临时勿扰期，暂停自动重启`)
           return
         }
       }

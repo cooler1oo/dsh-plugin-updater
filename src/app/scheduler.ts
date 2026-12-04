@@ -16,6 +16,7 @@ import type { Snapshot, UpdateItem, UpdateOptions, UpdateResult } from '../share
 import { formatRestartItems, isPostRestartPhase, restartModeOf } from '../domain/deferred.ts'
 import type { HistoryRepository } from '../domain/history.ts'
 import type { PolicyRepository } from '../domain/policy.ts'
+import type { SnoozeRepository } from '../domain/snooze.ts'
 import type { UpdaterState } from '../domain/state.ts'
 import { logError, logInfo } from '../infra/log.ts'
 import type { DeferredCoordinator } from './deferred-coordinator.ts'
@@ -44,6 +45,8 @@ export interface UpdateSchedulerDeps {
     PolicyRepository,
     'reconcileSnapshot' | 'onUpdateSucceeded' | 'isBlockedForBatch' | 'isMajorBlocked' | 'approveMajor'
   >
+  /** 持久化临时勿扰仓库（可选；勿扰期间暂停自动更新、settleDrain 与 pending 自动重启）。 */
+  snooze?: Pick<SnoozeRepository, 'isActive'>
   coordinator: Pick<
     DeferredCoordinator,
     'settleDrain' | 'advanceRestart' | 'forceRestart' | 'dismissRestart' | 'restartPending'
@@ -80,7 +83,7 @@ export interface UpdateScheduler {
  * 构造更新调度深模块。
  */
 export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateScheduler {
-  const { state, market, history, policies, coordinator, runUpdate, bootStartedAt } = deps
+  const { state, market, history, policies, snooze, coordinator, runUpdate, bootStartedAt } = deps
   const now = deps.now ?? Date.now
   const cooldownMs = deps.cooldownMs ?? AUTO_RETRY_COOLDOWN_MS
   const log = deps.log ?? logInfo
@@ -136,6 +139,7 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
       }
       return
     }
+    if (snooze?.isActive(now()) === true) return
     if (!inActiveWindow(state.config.activeWindow, new Date(now()))) return
 
     // 还有未冷却且未被策略/大版本护栏拦截的可更新插件时暂不重启，等下一批装完再统一收口。
@@ -225,6 +229,7 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
         await coordinator.advanceRestart(false)
       }
 
+      if (snooze?.isActive(now()) === true) return
       if (!inActiveWindow(state.config.activeWindow, new Date(now()))) return
 
       await coordinator.settleDrain()
