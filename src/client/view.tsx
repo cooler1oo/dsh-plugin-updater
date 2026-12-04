@@ -1,21 +1,21 @@
 /**
  * 插件更新台的面板视图壳。
  *
- * 负责顶层状态轮询、4 标签切换与操作编排，具体界面由子组件承接。
+ * 订阅前端共享状态桥（单一状态源）派生全部展示状态，
+ * 负责 4 标签切换与用户操作编排，具体界面由子组件承接。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { summarizeAlerts } from '../shared/alerts.ts'
-import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
-import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
+import { useCallback, useEffect, useState } from 'react'
+import type { HealthRepairResult } from '../shared/health.ts'
+import type { PolicyPatch } from '../shared/policy.ts'
 import { activeSnoozeUntil, snoozeRemainingMinutes } from '../shared/snooze.ts'
-import type { HistoryEntry, Snapshot, UpdateOptions, UpdaterConfig } from '../shared/types.ts'
+import type { UpdateOptions, UpdaterConfig } from '../shared/types.ts'
 import type { StatusResponse } from './api.ts'
 import {
   fetchStatus, fetchLogs, updatePlugin, updateAll, refresh, patchConfig, updatePolicy,
   restartHost, dismissRestart, fetchHealth, repairHealth, setSnooze,
 } from './api.ts'
 import { alertBridge } from './alert-bridge.ts'
-import { PanelAlertCard, UpdaterIcon } from './alert-ui.tsx'
+import { PanelAlertCard, UpdaterIcon, useAlertBridge } from './alert-ui.tsx'
 import { DiagnosticsTab } from './diagnostics-tab.tsx'
 import { formatLocalDateTime, policyBusyKey } from './format.ts'
 import { UpdatesListTab } from './list-tab.tsx'
@@ -33,44 +33,32 @@ const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], 
 
 /** 主面板。 */
 export function UpdaterPanel(): JSX.Element {
+  const bridge = useAlertBridge()
   const [tab, setTab] = useState<Tab>('overview')
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [config, setConfig] = useState<UpdaterConfig | null>(null)
-  const [history, setHistory] = useState<HistoryEntry[]>([])
-  const [policies, setPolicies] = useState<PluginPolicies>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [pending, setPending] = useState<{ name: string; note: string } | null>(null)
-  const [restart, setRestart] = useState<StatusResponse['restart']>(null)
-  const [health, setHealth] = useState<HealthReport | null>(null)
-  const [snoozeUntil, setSnoozeUntil] = useState<string | null>(null)
   const [logs, setLogs] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
-  const lastStatusRef = useRef<StatusResponse | null>(null)
-
-  const applyStatus = useCallback((data: StatusResponse): void => {
-    lastStatusRef.current = data
-    setSnapshot(data.snapshot)
-    setConfig(data.config)
-    setHistory(data.history ?? [])
-    setPolicies(data.policies ?? {})
-    setPending(data.pending ?? null)
-    setRestart(data.restart ?? null)
-    if (data.health !== undefined) setHealth(data.health)
-    setSnoozeUntil(activeSnoozeUntil(data.snoozeUntil))
-  }, [])
+  const status = bridge.status
+  const snapshot = status?.snapshot ?? null
+  const config = status?.config ?? null
+  const history = status?.history ?? []
+  const policies = status?.policies ?? {}
+  const pending = status?.pending ?? null
+  const restart = status?.restart ?? null
+  const health = status?.health ?? null
+  const currentSnooze = activeSnoozeUntil(status?.snoozeUntil)
+  const alertSummary = bridge.summary
 
   const load = useCallback(async (preserveError = false): Promise<void> => {
     try {
-      const data = await fetchStatus()
-      applyStatus(data)
-      alertBridge.onStatus(data)
+      await alertBridge.refreshStatus(fetchStatus)
       if (!preserveError) setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [applyStatus])
+  }, [])
 
   const syncBridgeStatus = useCallback(async (patch: Partial<StatusResponse>): Promise<void> => {
     if (alertBridge.getSnapshot().status !== null) {
@@ -80,27 +68,25 @@ export function UpdaterPanel(): JSX.Element {
     }
   }, [load])
 
-  // 通知共享状态桥面板已打开（隐去悬浮卡并锁定本次会话不回弹），收敛为单一状态桥轮询并同步最新状态与快捷跳转。
+  // 通知共享状态桥面板已打开（隐去悬浮卡并锁定本次会话不回弹），共享单一轮询与在途请求去重。
   useEffect(() => {
     alertBridge.setPanelOpen(true)
-    const syncFromBridge = (): void => {
-      const snap = alertBridge.getSnapshot()
-      if (snap.status !== null && snap.status !== lastStatusRef.current) {
-        applyStatus(snap.status)
-      }
-      const nextTab = alertBridge.consumePendingTab()
-      if (nextTab !== null) setTab(nextTab)
-    }
-    syncFromBridge()
-    const unsub = alertBridge.subscribe(syncFromBridge)
     const stopPoll = alertBridge.ensurePolling(fetchStatus)
-    void load()
+    if (alertBridge.getSnapshot().status === null) {
+      void load()
+    }
     return () => {
       stopPoll()
-      unsub()
       alertBridge.setPanelOpen(false)
     }
-  }, [applyStatus, load])
+  }, [load])
+
+  // 响应悬浮卡片发起的快捷标签页跳转请求。
+  useEffect(() => {
+    if (bridge.pendingTab === null) return
+    const nextTab = alertBridge.consumePendingTab()
+    if (nextTab !== null) setTab(nextTab)
+  }, [bridge.pendingTab])
 
   const onLoadLogs = useCallback(async (): Promise<void> => {
     try {
@@ -168,7 +154,7 @@ export function UpdaterPanel(): JSX.Element {
     setBusy('__refresh__')
     try {
       const res = await refresh()
-      setSnapshot(res.snapshot)
+      await syncBridgeStatus({ snapshot: res.snapshot })
       await load(false)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -178,7 +164,6 @@ export function UpdaterPanel(): JSX.Element {
   const onChange = async (patch: Partial<UpdaterConfig>): Promise<UpdaterConfig | null> => {
     try {
       const res = await patchConfig(patch)
-      setConfig(res.config)
       setError(null)
       await syncBridgeStatus({ config: res.config })
       return res.config
@@ -190,7 +175,6 @@ export function UpdaterPanel(): JSX.Element {
 
   const onRescanHealth = (): Promise<void> => runAction('__health_scan__', async () => {
     const report = await fetchHealth(true)
-    setHealth(report)
     await syncBridgeStatus({ health: report })
   })
 
@@ -198,7 +182,7 @@ export function UpdaterPanel(): JSX.Element {
     let result: HealthRepairResult | null = null
     await runAction('__health_repair__', async () => {
       result = await repairHealth()
-      setHealth(result.report)
+      await syncBridgeStatus({ health: result.report })
       if (result.ok) showNotice(result.message)
       await load(true)
     })
@@ -208,7 +192,6 @@ export function UpdaterPanel(): JSX.Element {
   const onToggleSnooze = (action: 'enable' | 'clear'): Promise<void> => runAction('__snooze__', async () => {
     const res = await setSnooze(action)
     if (!res.ok) { setError(res.message ?? '切换临时勿扰失败'); return }
-    setSnoozeUntil(activeSnoozeUntil(res.snoozeUntil))
     await syncBridgeStatus({ snoozeUntil: res.snoozeUntil })
     showNotice(res.message ?? (action === 'enable' ? '已开启临时勿扰 2 小时' : '已解除临时勿扰'))
   })
@@ -216,7 +199,7 @@ export function UpdaterPanel(): JSX.Element {
   const onUpdatePolicy = (name: string, patch: PolicyPatch): Promise<void> => runAction(policyBusyKey(name), async () => {
     const res = await updatePolicy(name, patch)
     if (!res.ok) { setError(res.message ?? '更新策略失败'); return }
-    setPolicies(res.policies ?? {})
+    await syncBridgeStatus({ policies: res.policies ?? {} })
     if (patch.reset === true) {
       showNotice(`已恢复 ${name} 默认更新策略`)
     } else if (patch.stabilityDismissedAt !== undefined && patch.manualOnly === undefined && patch.skipVersion === undefined) {
@@ -226,18 +209,12 @@ export function UpdaterPanel(): JSX.Element {
     }
   })
 
-  const alertSummary = useMemo(
-    () => summarizeAlerts({ health, history, restart, allowRestart: config?.allowRestart }),
-    [health, history, restart, config?.allowRestart],
-  )
-
   if (error !== null && snapshot === null) {
     return <div className="upd-root upd-err">读取状态失败：{error}</div>
   }
 
   const items = snapshot?.items ?? []
   const silent = config?.notifyMode === 'silent'
-  const currentSnooze = activeSnoozeUntil(snoozeUntil)
   const snoozeMins = snoozeRemainingMinutes(currentSnooze)
 
   return (

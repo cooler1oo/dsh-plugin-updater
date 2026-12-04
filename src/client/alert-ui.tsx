@@ -18,7 +18,8 @@ import { confirmRestart } from './restart-card.tsx'
 /** 悬浮卡片固定层级（高于常规内容，不遮挡宿主关键模态弹窗）。 */
 export const FLOATING_ALERT_Z_INDEX = 900
 
-function useAlertBridge(): AlertBridgeSnapshot {
+/** 订阅前端共享状态桥（单一状态源）的 React Hook，供覆盖层、侧栏图标与主面板共用。 */
+export function useAlertBridge(): AlertBridgeSnapshot {
   const [snap, setSnap] = useState<AlertBridgeSnapshot>(() => alertBridge.getSnapshot())
   useEffect(() => {
     setSnap(alertBridge.getSnapshot())

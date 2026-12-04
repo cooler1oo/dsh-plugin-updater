@@ -48,6 +48,7 @@ export interface AlertBridge {
   dismissToast(): void
   requestTab(tab: PanelTabTarget): void
   consumePendingTab(): PanelTabTarget | null
+  refreshStatus(fetcher: () => Promise<StatusResponse>): Promise<StatusResponse>
   ensurePolling(fetcher: () => Promise<StatusResponse>, intervalMs?: number): () => void
 }
 
@@ -111,6 +112,7 @@ export function createAlertBridge(options?: {
 
   let pollRefs = 0
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let inflight: Promise<StatusResponse> | null = null
 
   const emit = (): void => {
     for (const listener of listeners) listener()
@@ -141,6 +143,9 @@ export function createAlertBridge(options?: {
       // 面板已打开期间拉回告警：用户已在面板顶部告警卡看到问题，锁定本次会话关面板后不回弹。
       toastVisible = false
       suppressedForSession = true
+    } else if (status.config?.notifyMode === 'silent') {
+      // 静默模式显式隐藏已弹出的悬浮推送卡片。
+      toastVisible = false
     } else if (snoozed) {
       // 仅在悬浮卡片实际展示中并因开启临时勿扰而隐去时，才锁定本次会话不回弹；
       // 开机本就处于持久化勿扰期时不提前锁死，到期或手动解除后按规格恢复弹出 1 次。
@@ -225,13 +230,23 @@ export function createAlertBridge(options?: {
     return tab
   }
 
+  const refreshStatus = (fetcher: () => Promise<StatusResponse>): Promise<StatusResponse> => {
+    if (inflight !== null) return inflight
+    const req = fetcher().then((data) => {
+      onStatus(data)
+      return data
+    })
+    inflight = req
+    void req.finally(() => {
+      if (inflight === req) inflight = null
+    }).catch(() => { /* 错误由调用方自行处理 */ })
+    return req
+  }
+
   const ensurePolling = (fetcher: () => Promise<StatusResponse>, intervalMs = 20_000): (() => void) => {
     pollRefs += 1
     const poll = (): void => {
-      void fetcher().then(
-        (data) => { onStatus(data) },
-        () => { /* 静默等待下次轮询 */ },
-      )
+      void refreshStatus(fetcher).catch(() => { /* 静默等待下次轮询 */ })
     }
     if (pollRefs === 1) {
       poll()
@@ -262,6 +277,7 @@ export function createAlertBridge(options?: {
     dismissToast,
     requestTab,
     consumePendingTab,
+    refreshStatus,
     ensurePolling,
   }
 }

@@ -31,6 +31,7 @@ export function HealthPanel({
 
   const handleConfirmRepair = async (): Promise<void> => {
     setConfirming(false)
+    setLastResult(null)
     const result = await onRepair()
     if (result !== null) setLastResult(result)
   }
