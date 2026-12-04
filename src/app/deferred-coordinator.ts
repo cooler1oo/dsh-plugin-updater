@@ -90,58 +90,64 @@ export interface SettleDrainItemDeps {
   label?: string
 }
 
-/**
- * 市场排队（drain）单条结算的单一权威入口：
- * 失败补装 → 写入更新记录 → 清理排队待办 → 成功时触发收口回调 → 写日志。
- * 供后台定时收尾与单插件更新编排的排队守卫共同调用，避免双写漂移。
- */
+/** 排队结算成功后同步对账内存快照：目标已满足则移除，已有更高目标则原地刷新已装版本。 */
+export function reconcileSnapshotAfterDrain(
+  state: Pick<UpdaterState, 'snapshot' | 'setSnapshot'>,
+  packageName: string,
+  installedVersion: string,
+): void {
+  const items = state.snapshot.items
+  if (!items.some((entry) => entry.name === packageName)) return
+  const nextItems = items.flatMap((entry) => {
+    if (entry.name !== packageName) return [entry]
+    if (entry.target === null || entry.target === installedVersion) return []
+    return [{ ...entry, installed: installedVersion }]
+  })
+  state.setSnapshot({ ...state.snapshot, items: nextItems })
+}
+
+function buildSettledEntry(
+  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
+  decision: SettledVerdict,
+  trigger: Trigger,
+): HistoryEntry {
+  const finishedAt = new Date().toISOString()
+  const from = pending.from ?? ''
+  const outcome: UpdateOutcome = decision.kind === 'succeeded'
+    ? { name: pending.packageName, from, to: decision.to, result: 'succeeded', finishedAt }
+    : { name: pending.packageName, from, to: pending.target, result: 'failed', finishedAt, failure: { code: decision.code, message: decision.message } }
+  return toHistoryEntry(outcome, trigger)
+}
+
+/** 市场排队单条结算的单一权威入口：失败补装 → 写历史 → 清待办 → 成功收口回调 → 写日志，返回实际落盘记录。 */
 export async function settleDrainItem(
   deps: SettleDrainItemDeps,
   pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
   decision: SettledVerdict,
   trigger: Trigger = 'auto',
-): Promise<void> {
+): Promise<HistoryEntry> {
   if (decision.kind === 'failed') {
     await repairRemoved(deps.adapters, pending.packageName, pending.from ?? '', deps.log)
   }
-  await settleDeferred(deps.history, pending, decision, trigger)
+  const entry = buildSettledEntry(pending, decision, trigger)
+  await deps.history.append(entry)
   await deps.clear()
   if (decision.kind === 'succeeded' && deps.onSucceeded !== undefined) {
     await deps.onSucceeded(pending.packageName, decision.to)
   }
   const suffix = deps.label === undefined ? '' : `（${deps.label}）`
   deps.log(`排队更新收尾${suffix} ${pending.packageName}：${decision.kind}`)
+  return entry
 }
 
-/**
- * 排队收尾：把一次延迟更新的判定写成历史。
- *
- * 与 update-flow 共用 toHistoryEntry，控制台读到的记录与返回值是同一种。
- * @param history - 只要历史追加窄端口。
- * @param pending - 落盘的排队登记事实。
- * @param decision - verdict 给出的判定（继续/等待由调用方先挡掉）。
- * @param trigger - 谁触发的。
- * @returns 新的完整历史。
- */
+/** 排队收尾：把一次延迟更新的判定写成历史。 */
 export async function settleDeferred(
   history: SettleHistoryPort,
   pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
   decision: SettledVerdict,
   trigger: Trigger = 'auto',
 ): Promise<HistoryEntry[]> {
-  const finishedAt = new Date().toISOString()
-  const from = pending.from ?? ''
-  const outcome: UpdateOutcome = decision.kind === 'succeeded'
-    ? { name: pending.packageName, from, to: decision.to, result: 'succeeded', finishedAt }
-    : {
-        name: pending.packageName,
-        from,
-        to: pending.target,
-        result: 'failed',
-        finishedAt,
-        failure: { code: decision.code, message: decision.message },
-      }
-  return await history.append(toHistoryEntry(outcome, trigger))
+  return await history.append(buildSettledEntry(pending, decision, trigger))
 }
 
 /**
@@ -254,9 +260,15 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     }),
     runUpdate: async (name: string, target: string) => {
       const inSnapshot = (): boolean => state.snapshot.items.some((item) => item.name === name)
+      let detectError: string | null = null
       if (!inSnapshot()) {
         const fresh = await adapters.market.detect()
-        if (fresh.error === undefined) state.setSnapshot(fresh)
+        detectError = typeof fresh.error === 'string' && fresh.error !== '' ? fresh.error : null
+        if (detectError === null) {
+          state.setSnapshot(fresh)
+        } else {
+          log(`跨重启续做检测失败 ${name}：${detectError}`)
+        }
       }
       if (!inSnapshot()) {
         const installed = (await adapters.market.installedVersions())?.[name] ?? null
@@ -279,6 +291,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
             }, 'restart-resume'))
           }
           return { ok: true, message: '重启后已由市场装好' }
+        }
+        if (detectError !== null) {
+          return { ok: false, message: `检测失败：${detectError}` }
         }
       }
       const result = await runUpdate(name, 'restart-resume')
@@ -318,6 +333,9 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         pending,
         decision,
       )
+      if (decision.kind === 'succeeded') {
+        reconcileSnapshotAfterDrain(state, pending.packageName, decision.to)
+      }
       return true
     } catch (error) {
       reportError('settleDrain', error)
