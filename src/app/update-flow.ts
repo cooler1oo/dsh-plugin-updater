@@ -150,6 +150,27 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         queued,
         decision,
       )
+      if (decision.kind === 'succeeded') {
+        state.setSnapshot({
+          ...state.snapshot,
+          items: state.snapshot.items.filter(entryItem => entryItem.name !== queued.packageName),
+        })
+        if (queued.packageName === name) {
+          const outcome: UpdateOutcome = {
+            name,
+            from: queued.from ?? item.installed,
+            to: decision.to,
+            result: 'succeeded',
+            note: '排队中的更新已由市场完成',
+            finishedAt: new Date().toISOString(),
+          }
+          return {
+            ...toHistoryEntry(outcome, trigger, Date.now() - startedAt),
+            ok: true,
+            message: outcome.note,
+          }
+        }
+      }
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会

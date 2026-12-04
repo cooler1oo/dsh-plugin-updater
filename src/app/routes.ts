@@ -118,17 +118,34 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body))
 }
 
-/** 读取请求体为 JSON。 */
+/** 请求体最大字节数（64KB），防止异常超大载荷消耗宿主内存。 */
+const MAX_BODY_BYTES = 64 * 1024
+
+/** 读取请求体为普通 JSON 对象：超 64KB 抛 413，畸形 JSON 或非对象载荷抛 400，空载荷兼容返回 `{}`。 */
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(Buffer.from(chunk))
-  if (chunks.length === 0) return {}
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-    return parsed !== null && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
-  } catch {
-    return {}
+  let totalBytes = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    totalBytes += buf.length
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new HttpError(413, '请求体超过 64KB 上限')
+    }
+    chunks.push(buf)
   }
+  if (chunks.length === 0) return {}
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (raw === '') return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new HttpError(400, '请求体不是合法的 JSON')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(400, '请求体必须为 JSON 对象')
+  }
+  return parsed as Record<string, unknown>
 }
 
 /** 校验并解析 POST /policy 请求体，非法参数抛 400。 */

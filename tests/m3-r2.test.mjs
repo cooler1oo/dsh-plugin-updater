@@ -1,6 +1,8 @@
 /**
  * M3 二轮返工与架构深化（Spec #78）行为回归测试：
  * - M3-R2-1 (#81): 排队守卫成功收口、forceRestart 同进程收敛回调、调度器持锁窄入口、健康修复精确缓存、启动顺序
+ * - M3-R2-2 (#79): 前端状态桥单一状态源收敛、在途请求去重、静默模式隐藏悬浮卡、健康面板重修清旧提示
+ * - M3-R2-3 (#80): 共享卫生与浅转发清理（去 safePackageDir 转导出、复用时间与 SemVer、复用外部历史仓库）
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -314,7 +316,7 @@ test('#81 UpdateScheduler 持锁窄入口（resumeRestartOnBoot / settleDrain）
   assert.equal(writeLock.busy, false)
 })
 
-test('#81 HealthController.repair 正常完成保留新鲜缓存（紧邻 scan 不重扫），异常退出仍失效缓存', async () => {
+test('#81 HealthController.repair 正常完成保留新鲜缓存（紧邻 scan 不重扫）', async () => {
   let readDepsCalls = 0
   let bundles = []
   const ctrl = createHealthController({
