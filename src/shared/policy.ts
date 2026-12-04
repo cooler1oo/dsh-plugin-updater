@@ -3,22 +3,9 @@
  *
  * 前后端、领域层与调度层共用这一份策略定义、主版本判定与概览拆分统计规则。
  */
-import type { UpdateItem } from './types.ts'
+import type { PluginPolicies, PluginPolicy, UpdateItem } from './types.ts'
 
-/** 单个插件的更新策略。 */
-export interface PluginPolicy {
-  /** 仅手动更新：后台自动巡查与手动「全部更新」均跳过，单条手动更新仍可执行。 */
-  manualOnly?: boolean
-  /** 跳过指定版本号：仅跳过该版本，出现更高版本或手动安装后自动失效。 */
-  skipVersion?: string
-  /** 已放行的跨大版本目标主版本号（正整数，安装成功或已升级至该主版本后自动清理）。 */
-  approvedMajorVersion?: number
-  /** 已忽略低稳定性建议的异常时间戳（合法 ISO 8601 字符串；后续再出现更新的异常时重新提示）。 */
-  stabilityDismissedAt?: string
-}
-
-/** 全部带有持久化策略字段的插件映射（按插件名索引；无任何策略字段不保留空项）。 */
-export type PluginPolicies = Record<string, PluginPolicy>
+export type { PluginPolicies, PluginPolicy }
 
 /** 更新单插件策略的补丁载荷。 */
 export interface PolicyPatch {

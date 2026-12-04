@@ -3,8 +3,8 @@
  *
  * 严守 ADR-0005：全插件零 Windows 系统通知，仅汇总三类高优先级内置告警：
  * 1. 本机健康体检异常（health）
- * 2. 未解决的插件更新失败（update-failed）— 仅被该插件时间戳更新的终态 succeeded 消除，
- *    绝不被后续 skipped 或 deferred 记录提前消除
+ * 2. 未解决的插件更新失败（update-failed）— 仅被该插件时间戳更新（或同毫秒且更晚写入）的终态 succeeded 消除，
+ *    排除 restart-required 消除双告警，绝不被后续 skipped 或 deferred 记录提前消除
  * 3. 等待手动重启 DSH（manual-restart）
  */
 import type { HealthReport } from './health.ts'
@@ -75,54 +75,90 @@ export function normalizeBootStartedAt(raw: string | number | Date | null | unde
   return new Date(flooredSecMs).toISOString()
 }
 
-function parseFinishedMs(iso: string | undefined): number {
-  if (typeof iso !== 'string' || iso.trim() === '') return -1
+function parseFinishedMs(iso: string | undefined): number | null {
+  if (typeof iso !== 'string' || iso.trim() === '') return null
   const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : -1
+  return Number.isFinite(ms) ? ms : null
+}
+
+interface IndexedRecord {
+  entry: HistoryEntry
+  ms: number | null
+  index: number
+}
+
+/**
+ * 比较两条记录的新旧顺序（返回值 < 0 表示 a 严格新于 b，> 0 表示 b 严格新于 a，0 表示相同）：
+ * - 优先按合法 finishedAt 毫秒戳比较（更大者更新）；
+ * - 同毫秒时按 HistoryRepository 倒序约定（数组下标更小 = 更新）决胜；
+ * - 合法时间戳视为新于非法/缺失时间戳，避免非法时间戳的成功记录误消有效失败。
+ */
+function compareRecordOrder(
+  a: { ms: number | null; index: number },
+  b: { ms: number | null; index: number },
+): number {
+  if (a.ms !== null && b.ms !== null) {
+    return a.ms !== b.ms ? b.ms - a.ms : a.index - b.index
+  }
+  if (a.ms !== null) return -1
+  if (b.ms !== null) return 1
+  return a.index - b.index
+}
+
+/** 判断记录 a 是否严格新于记录 b。 */
+function isNewerRecord(
+  a: { ms: number | null; index: number },
+  b: { ms: number | null; index: number },
+): boolean {
+  return compareRecordOrder(a, b) < 0
 }
 
 /**
  * 筛选当前仍未解决的插件更新失败记录：
- * - 按插件名分组，取每插件最新一条 `result === 'failed'` 记录；
- * - 仅当同一插件存在时间戳严格更新的终态 `succeeded` 记录时，才视为已消除；
- * - 后续的 `skipped` 或 `deferred` 记录绝不提前消除失败告警。
+ * - 按插件名分组，取每插件最新一条 `result === 'failed'`（且排除 `status === 'restart-required'`）记录；
+ * - 仅当同一插件存在更新（或同毫秒且更晚追加）的终态 `succeeded` 记录时，才视为已消除；
+ * - 后续的 `skipped` 或 `deferred` 记录绝不提前消除失败告警；
+ * - 非法/缺失 `finishedAt` 的失败记录不会被静默丢弃。
  */
 export function findUnresolvedFailures(history: readonly HistoryEntry[] | null | undefined): HistoryEntry[] {
   if (!Array.isArray(history) || history.length === 0) return []
 
-  const latestFailed = new Map<string, { entry: HistoryEntry; ms: number }>()
-  const latestSucceededMs = new Map<string, number>()
+  const latestFailed = new Map<string, IndexedRecord>()
+  const latestSucceeded = new Map<string, { ms: number | null; index: number }>()
 
-  for (const entry of history) {
-    if (entry === null || typeof entry !== 'object') continue
+  for (let index = 0; index < history.length; index += 1) {
+    const entry = history[index]
+    if (entry === null || entry === undefined || typeof entry !== 'object') continue
     const name = typeof entry.name === 'string' ? entry.name.trim() : ''
     if (name === '') continue
     const ms = parseFinishedMs(entry.finishedAt)
-    if (ms < 0) continue
 
     if (entry.result === 'failed') {
+      if (entry.status === 'restart-required') continue
+      const candidate: IndexedRecord = { entry, ms, index }
       const prev = latestFailed.get(name)
-      if (prev === undefined || ms > prev.ms) {
-        latestFailed.set(name, { entry, ms })
+      if (prev === undefined || isNewerRecord(candidate, prev)) {
+        latestFailed.set(name, candidate)
       }
     } else if (entry.result === 'succeeded' || entry.status === 'succeeded') {
-      const prev = latestSucceededMs.get(name)
-      if (prev === undefined || ms > prev) {
-        latestSucceededMs.set(name, ms)
+      const candidate = { ms, index }
+      const prev = latestSucceeded.get(name)
+      if (prev === undefined || isNewerRecord(candidate, prev)) {
+        latestSucceeded.set(name, candidate)
       }
     }
     // skipped / deferred 故意忽略，不参与消除失败告警。
   }
 
-  const unresolved: Array<{ entry: HistoryEntry; ms: number }> = []
+  const unresolved: IndexedRecord[] = []
   for (const [name, failed] of latestFailed.entries()) {
-    const succeededMs = latestSucceededMs.get(name)
-    if (succeededMs === undefined || succeededMs <= failed.ms) {
+    const succeeded = latestSucceeded.get(name)
+    if (succeeded === undefined || !isNewerRecord(succeeded, failed)) {
       unresolved.push(failed)
     }
   }
 
-  unresolved.sort((a, b) => b.ms - a.ms)
+  unresolved.sort(compareRecordOrder)
   return unresolved.map((item) => item.entry)
 }
 

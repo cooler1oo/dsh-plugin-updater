@@ -9,7 +9,7 @@
  * 取第一个真实存在 `pnpm-workspace.yaml` 的目录。
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { mergeExemption } from '../domain/exemption.ts'
 import type { MergeResult } from '../domain/exemption.ts'
@@ -124,11 +124,25 @@ export function readDependencies(): Record<string, string> | null {
   }
 }
 
+/** 允许的 npm 包名字符：防止路径穿越。 */
+export const SAFE_PACKAGE_NAME = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i
+
+/** 校验目标包目录严格落在 profile/node_modules 安全边界内。 */
+export function safePackageDir(dir: string, name: string): string | null {
+  if (!SAFE_PACKAGE_NAME.test(name)) return null
+  const root = resolve(dir, 'node_modules')
+  const dest = resolve(root, name)
+  if (!dest.startsWith(root + sep)) return null
+  return dest
+}
+
 /** 读取 node_modules/<name>/package.json 中的实际版本号；目录残缺或无效时返回 null。 */
 export function readInstalledVersion(name: string): string | null {
   const dir = profileDir()
-  if (dir === null || name.trim() === '') return null
-  const pkgPath = join(dir, 'node_modules', name, 'package.json')
+  if (dir === null) return null
+  const pkgDir = safePackageDir(dir, name.trim())
+  if (pkgDir === null) return null
+  const pkgPath = join(pkgDir, 'package.json')
   if (!existsSync(pkgPath)) return null
   try {
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown }
@@ -179,7 +193,9 @@ export function setDependency(name: string, version: string): boolean {
  */
 export function hasPackage(name: string): boolean {
   const dir = profileDir()
-  return dir !== null && existsSync(join(dir, 'node_modules', name, 'package.json'))
+  if (dir === null) return false
+  const pkgDir = safePackageDir(dir, name.trim())
+  return pkgDir !== null && existsSync(join(pkgDir, 'package.json'))
 }
 
 /**

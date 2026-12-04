@@ -9,8 +9,10 @@
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
-import { profileDir, setDependency } from './profile-file.ts'
+import { join } from 'node:path'
+import { profileDir, SAFE_PACKAGE_NAME, safePackageDir, setDependency } from './profile-file.ts'
+
+export { safePackageDir }
 
 /**
  * 跑一条命令，返回退出码与合并后的输出。
@@ -46,8 +48,10 @@ function run(command: string, args: string[], cwd: string, timeoutMs: number): P
 
 /** 读 node_modules 里某个包实际装着的版本；读不到返回 null。 */
 function installedVersion(dir: string, name: string): string | null {
+  const pkgDir = safePackageDir(dir, name)
+  if (pkgDir === null) return null
   try {
-    const parsed = JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'), 'utf8')) as { version?: unknown }
+    const parsed = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as { version?: unknown }
     return typeof parsed.version === 'string' ? parsed.version : null
   } catch {
     return null
@@ -55,7 +59,6 @@ function installedVersion(dir: string, name: string): string | null {
 }
 
 /** 允许的包名与版本字符：正常 npm 包不会用到其它符号。 */
-const SAFE_NAME = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+_-]*$/
 
 /** 没配 registry 时的默认源。 */
@@ -104,15 +107,6 @@ export function tarballUrl(name: string, version: string, registry: string): str
   return `${registry.replace(/\/+$/, '')}/${name}/-/${base}-${version}.tgz`
 }
 
-/** 校验目标目录严格落在 profile/node_modules 安全边界内。 */
-export function safePackageDir(dir: string, name: string): string | null {
-  if (!SAFE_NAME.test(name)) return null
-  const root = resolve(dir, 'node_modules')
-  const dest = resolve(root, name)
-  if (!dest.startsWith(root + sep)) return null
-  return dest
-}
-
 /** 把目标包的版本写回 profile 的 package.json 依赖表。 */
 export function writePackageDep(name: string, version: string): boolean {
   return setDependency(name, version)
@@ -145,7 +139,7 @@ export async function directUpdate(
 ): Promise<{ ok: boolean; detail: string }> {
   const dir = profileDir()
   if (dir === null) return { ok: false, detail: '找不到 profile 目录' }
-  if (!SAFE_NAME.test(name) || !SAFE_VERSION.test(target)) {
+  if (!SAFE_PACKAGE_NAME.test(name) || !SAFE_VERSION.test(target)) {
     return { ok: false, detail: `包名或版本不合法：${name}@${target}` }
   }
   const dest = safePackageDir(dir, name)

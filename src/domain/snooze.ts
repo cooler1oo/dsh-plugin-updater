@@ -4,7 +4,8 @@
  * 统一维护内存勿扰截止时间与持久化存储同步，支持：
  * - 重启后从存储恢复未到期勿扰；
  * - 到期后自动失效（返回 null / false）；
- * - 一键开启固定 2 小时勿扰与随时手动解除。
+ * - 一键开启固定 2 小时勿扰与随时手动解除；
+ * - 先落盘成功再更新内存，并以单调版本号防止延迟 load() 覆盖期间写入。
  */
 import type { SnoozeState } from '../shared/snooze.ts'
 import {
@@ -55,10 +56,15 @@ export function createSnoozeRepository(
   now: () => number = Date.now,
 ): SnoozeRepository {
   let cachedUntil: string | null = null
+  let version = 0
 
   return {
     async load(nowMs: number = now()): Promise<string | null> {
+      const startVersion = version
       const loaded = normalizeSnoozeState(await store.load())
+      if (version !== startVersion) {
+        return activeSnoozeUntil(cachedUntil, nowMs)
+      }
       cachedUntil = activeSnoozeUntil(loaded.snoozeUntil, nowMs)
       return cachedUntil
     },
@@ -79,13 +85,15 @@ export function createSnoozeRepository(
     async activate(durationMs: number = SNOOZE_DURATION_MS, nowMs: number = now()): Promise<string> {
       const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : SNOOZE_DURATION_MS
       const nextUntil = new Date(nowMs + safeDuration).toISOString()
-      cachedUntil = nextUntil
       await store.save({ snoozeUntil: nextUntil })
+      version += 1
+      cachedUntil = nextUntil
       return nextUntil
     },
     async clear(): Promise<void> {
-      cachedUntil = null
       await store.save({ snoozeUntil: null })
+      version += 1
+      cachedUntil = null
     },
   }
 }
