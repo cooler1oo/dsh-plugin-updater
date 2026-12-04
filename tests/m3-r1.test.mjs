@@ -39,9 +39,9 @@ function withTempProfile(fn) {
   }
 }
 
-test('切片1：profile-file 定义 safePackageDir 并由 pnpm-update 复用，readInstalledVersion/hasPackage 拒绝路径穿越', () => {
+test('切片1：profile-file 定义 safePackageDir 并拒绝路径穿越（pnpm-update 不再无增益转导出）', () => {
   assert.equal(typeof profileFile.safePackageDir, 'function')
-  assert.equal(profileFile.safePackageDir, pnpmUpdate.safePackageDir)
+  assert.equal('safePackageDir' in pnpmUpdate, false)
 
   withTempProfile(() => {
     assert.equal(profileFile.readInstalledVersion('plain-pkg'), '2.0.0')
