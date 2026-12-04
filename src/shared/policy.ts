@@ -39,7 +39,8 @@ interface ParsedSemver {
   prerelease: string[]
 }
 
-const SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+/** 严格 SemVer 2.0 正则（含可选 v/V 前缀、预发布与构建元数据），供策略与健康模块共用。 */
+export const STRICT_SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
 
 /** 归一化版本号字符串：去首尾空白并剥离前导 v/V（如 'v1.2.0' → '1.2.0'）。 */
 export function normalizeVersionString(raw: string | null | undefined): string {
@@ -48,7 +49,7 @@ export function normalizeVersionString(raw: string | null | undefined): string {
 }
 
 function parseSemver(raw: string): ParsedSemver | null {
-  const match = SEMVER_RE.exec(raw.trim())
+  const match = STRICT_SEMVER_RE.exec(raw.trim())
   if (match === null) return null
   return {
     major: Number(match[1]),

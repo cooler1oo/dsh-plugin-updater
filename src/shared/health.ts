@@ -6,7 +6,7 @@
  * - broken-package：包目录残缺
  * - version-mismatch：已装版本与清单不一致
  */
-import { compareSemver } from './policy.ts'
+import { compareSemver, STRICT_SEMVER_RE } from './policy.ts'
 import type { HealthIssue, HealthIssueKind, HealthReport } from './types.ts'
 
 export type { HealthIssue, HealthIssueKind, HealthReport }
@@ -60,7 +60,6 @@ interface PrimitiveComparator {
   prereleaseTuple?: readonly [number, number, number]
 }
 
-const STRICT_SEMVER_RE = /^[vV]?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
 const PARTIAL_SEMVER_RE = /^[vV]?(\d+|x|X|\*)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
 const REPAIR_VERSION_RE = /^(?:\^|~|>=|<=|=)?\s*([vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/
 const NON_SEMVER_PREFIXES = ['workspace:', 'file:', 'link:', 'portal:', 'patch:', 'git+', 'github:', 'http://', 'https://', 'npm:']

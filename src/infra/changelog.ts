@@ -17,8 +17,7 @@ import {
   parseReleases,
   pickReleases,
 } from '../domain/changelog-parser.ts'
-import { safePackageDir } from './pnpm-update.ts'
-import { profileDir, readDependency } from './profile-file.ts'
+import { profileDir, readDependency, safePackageDir } from './profile-file.ts'
 
 export type { ChangelogResult, ChangelogSource, ReleaseNote }
 export { MAX_RELEASE_BODY, parseMarkdownChangelog, parseReleases, pickReleases }

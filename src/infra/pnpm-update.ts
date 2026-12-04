@@ -12,7 +12,6 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { profileDir, SAFE_PACKAGE_NAME, safePackageDir, setDependency } from './profile-file.ts'
 
-export { safePackageDir }
 
 /**
  * 跑一条命令，返回退出码与合并后的输出。
