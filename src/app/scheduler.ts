@@ -78,6 +78,10 @@ export interface UpdateScheduler {
   restartNow(): Promise<{ ok: boolean; message?: string }>
   /** 忽略当前重启待办。 */
   dismissRestart(): Promise<{ ok: boolean; message?: string }>
+  /** 持共享写锁执行启动跨重启恢复（撞锁安全跳过，避免与非重入写锁死锁）。 */
+  resumeRestartOnBoot(waitForReady?: boolean): Promise<void>
+  /** 持共享写锁执行定时排队收尾（撞锁安全跳过，避免并发改写本机清单）。 */
+  settleDrain(): Promise<boolean>
   /** 按保留期每日清理一次超期历史。 */
   pruneIfDue(): Promise<void>
   /** 把早于本次进程启动的「重启后生效」记录改口为「已生效」。 */
@@ -305,6 +309,26 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
     }
   }
 
+  const resumeRestartOnBoot = async (waitForReady = false): Promise<void> => {
+    const release = lock.tryAcquire()
+    if (release === null) return
+    try {
+      await coordinator.advanceRestart(waitForReady)
+    } finally {
+      release()
+    }
+  }
+
+  const settleDrain = async (): Promise<boolean> => {
+    const release = lock.tryAcquire()
+    if (release === null) return false
+    try {
+      return await coordinator.settleDrain()
+    } finally {
+      release()
+    }
+  }
+
   return {
     update,
     updateAll,
@@ -312,6 +336,8 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
     refresh,
     restartNow,
     dismissRestart,
+    resumeRestartOnBoot,
+    settleDrain,
     pruneIfDue,
     markEffectiveNow,
   }

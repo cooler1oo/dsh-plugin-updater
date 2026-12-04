@@ -74,7 +74,44 @@ export type DeferredRunUpdate = (
 ) => Promise<{ ok: boolean; message?: string }>
 
 /** 排队收尾时能拿到的判定：成功或失败，调用方已排除继续与等待。 */
-type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
+export type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
+
+/** 单条市场排队结算所需的窄依赖。 */
+export interface SettleDrainItemDeps {
+  adapters: {
+    profile: RepairProfilePort
+    pnpm: RepairPnpmPort
+  }
+  history: SettleHistoryPort
+  clear: () => Promise<void>
+  onSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
+  log: (message: string) => void
+  /** 可选调用来源标签（例如「守卫」），用于日志区分。 */
+  label?: string
+}
+
+/**
+ * 市场排队（drain）单条结算的单一权威入口：
+ * 失败补装 → 写入更新记录 → 清理排队待办 → 成功时触发收口回调 → 写日志。
+ * 供后台定时收尾与单插件更新编排的排队守卫共同调用，避免双写漂移。
+ */
+export async function settleDrainItem(
+  deps: SettleDrainItemDeps,
+  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
+  decision: SettledVerdict,
+  trigger: Trigger = 'auto',
+): Promise<void> {
+  if (decision.kind === 'failed') {
+    await repairRemoved(deps.adapters, pending.packageName, pending.from ?? '', deps.log)
+  }
+  await settleDeferred(deps.history, pending, decision, trigger)
+  await deps.clear()
+  if (decision.kind === 'succeeded' && deps.onSucceeded !== undefined) {
+    await deps.onSucceeded(pending.packageName, decision.to)
+  }
+  const suffix = deps.label === undefined ? '' : `（${deps.label}）`
+  deps.log(`排队更新收尾${suffix} ${pending.packageName}：${decision.kind}`)
+}
 
 /**
  * 排队收尾：把一次延迟更新的判定写成历史。
@@ -267,15 +304,17 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (pending === null) return false
       const decision = await drainDecision(adapters.market, pending)
       if (decision.kind === 'wait' || decision.kind === 'continue') return false
-      if (decision.kind === 'failed') {
-        await repairRemoved(adapters, pending.packageName, pending.from ?? '', log)
-      }
-      await settleDeferred(history, pending, decision)
-      await stores.pending.clear()
-      if (decision.kind === 'succeeded') {
-        await notifySucceeded(pending.packageName, decision.to)
-      }
-      log(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
+      await settleDrainItem(
+        {
+          adapters,
+          history,
+          clear: () => stores.pending.clear(),
+          onSucceeded: notifySucceeded,
+          log,
+        },
+        pending,
+        decision,
+      )
       return true
     } catch (error) {
       reportError('settleDrain', error)
@@ -336,6 +375,11 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         await stores.restart.save(saved)
       }
       const settled = await resume(stores.restart, buildActions(), { ignoreActiveSessions: true })
+      if (settled === null || settled.phase === 'converged') {
+        for (const item of restartItemsOf(saved)) {
+          await notifySucceeded(item.packageName, item.target)
+        }
+      }
       logSettled(saved, settled)
       return settled
     } finally {

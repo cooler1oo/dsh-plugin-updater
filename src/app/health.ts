@@ -281,6 +281,9 @@ export function createHealthController(deps: HealthControllerDeps): HealthContro
 
       invalidate()
       const after = await scan({ force: true })
+      // 末尾已强制重扫并写入最新体检报告，清除待失效标记供紧邻状态查询直接复用；
+      // 仅在修复写入后发生异常提前退出时，由 finally 兜底失效缓存。
+      touched = false
       const repaired = items.filter((item) => item.ok).length
       const failed = items.filter((item) => !item.ok).length
       const ok = failed === 0 && after.ok

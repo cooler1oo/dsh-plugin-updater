@@ -52,7 +52,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   const policyRepo = createPolicyRepository(createPolicyStore())
   const snoozeRepo = createSnoozeRepository(createSnoozeStore())
   const snoozeLoaded = snoozeRepo.load().catch((error: unknown) => { logError('load-snooze', error); return null })
-  const adapters = { ...createAdapters(), history: historyRepo }
+  const adapters = createAdapters({ history: historyRepo })
   const bootStartedAt = normalizeBootStartedAt(Date.now() - process.uptime() * 1000)
   const changelog = createChangelogClient({
     registryOf: readRegistry,
@@ -89,7 +89,18 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     invalidateHealth: () => healthController.invalidate(),
   })
 
-  const runUpdate = createRunUpdate({ state, ...adapters, deferred: deferredQueue, rollback })
+  const onDeferredUpdateSucceeded = async (pkgName: string, installedVersion?: string | null): Promise<void> => {
+    await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
+    healthController.invalidate()
+  }
+
+  const runUpdate = createRunUpdate({
+    state,
+    ...adapters,
+    deferred: deferredQueue,
+    rollback,
+    onUpdateSucceeded: onDeferredUpdateSucceeded,
+  })
 
   const coordinator = createDeferredCoordinator({
     adapters,
@@ -98,10 +109,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     stores: { pending: pendingStore, restart: restartStore },
     queue: deferredQueue,
     runUpdate,
-    onUpdateSucceeded: async (pkgName, installedVersion) => {
-      await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
-      healthController.invalidate()
-    },
+    onUpdateSucceeded: onDeferredUpdateSucceeded,
     isSnoozed: () => snoozeRepo.isActive(),
     bootStartedAt: () => bootStartedAt,
     log: logInfo,
@@ -174,13 +182,6 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
   })
 
   ctx.effect(() => {
-    void snoozeLoaded
-      .then(() => coordinator.advanceRestart(true))
-      .catch((error: unknown) => { logError('restart-resume', error) })
-    return () => undefined
-  }, 'dsh-plugin-updater: restart-resume')
-
-  ctx.effect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
     let disposed = false
     const scheduleNext = (): void => {
@@ -205,6 +206,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       }
       await scheduler.pruneIfDue()
       await adapters.market.waitReady()
+      try {
+        await scheduler.resumeRestartOnBoot()
+      } catch (error) {
+        logError('restart-resume', error)
+      }
       await scheduler.tick()
       scheduleNext()
     })().catch((error: unknown) => {
@@ -212,7 +218,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       scheduleNext()
     })
 
-    const pendingTimer = setInterval(() => { void coordinator.settleDrain() }, 60_000)
+    const pendingTimer = setInterval(() => { void scheduler.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null

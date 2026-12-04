@@ -155,12 +155,18 @@ function createHistoryAdapter(): HistoryRepository {
   return createHistoryRepository(createHistoryStore())
 }
 
+/** 生产适配器构造选项。 */
+export interface CreateAdaptersOptions {
+  /** 可选注入外部已有历史仓库实例，避免入口装配构造后再丢弃临时实例。 */
+  history?: HistoryAdapter
+}
+
 /** 构造生产环境使用的四类适配器。 */
-export function createAdapters(): Adapters {
+export function createAdapters(options?: CreateAdaptersOptions): Adapters {
   return {
     market: createMarketAdapter(),
     pnpm: createPnpmAdapter(),
     profile: createProfileAdapter(),
-    history: createHistoryAdapter(),
+    history: options?.history ?? createHistoryAdapter(),
   }
 }
