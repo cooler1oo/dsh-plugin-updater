@@ -3,7 +3,7 @@
  *
  * 负责顶层状态轮询、4 标签切换与操作编排，具体界面由子组件承接。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { summarizeAlerts } from '../shared/alerts.ts'
 import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
@@ -31,9 +31,6 @@ type Tab = 'overview' | 'list' | 'config' | 'logs'
 /** 标签页定义。 */
 const TABS: Array<[Tab, string]> = [['overview', '概览'], ['list', '列表'], ['config', '设置'], ['logs', '诊断']]
 
-/** 面板自动轮询状态的周期（毫秒），保证后台巡查产生的日志能实时显示。 */
-const STATUS_POLL_MS = 15_000
-
 /** 主面板。 */
 export function UpdaterPanel(): JSX.Element {
   const [tab, setTab] = useState<Tab>('overview')
@@ -50,45 +47,60 @@ export function UpdaterPanel(): JSX.Element {
   const [logs, setLogs] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
+  const lastStatusRef = useRef<StatusResponse | null>(null)
+
+  const applyStatus = useCallback((data: StatusResponse): void => {
+    lastStatusRef.current = data
+    setSnapshot(data.snapshot)
+    setConfig(data.config)
+    setHistory(data.history ?? [])
+    setPolicies(data.policies ?? {})
+    setPending(data.pending ?? null)
+    setRestart(data.restart ?? null)
+    if (data.health !== undefined) setHealth(data.health)
+    setSnoozeUntil(activeSnoozeUntil(data.snoozeUntil))
+  }, [])
+
   const load = useCallback(async (preserveError = false): Promise<void> => {
     try {
       const data = await fetchStatus()
-      setSnapshot(data.snapshot)
-      setConfig(data.config)
-      setHistory(data.history ?? [])
-      setPolicies(data.policies ?? {})
-      setPending(data.pending ?? null)
-      setRestart(data.restart ?? null)
-      if (data.health !== undefined) setHealth(data.health)
-      setSnoozeUntil(activeSnoozeUntil(data.snoozeUntil))
+      applyStatus(data)
       alertBridge.onStatus(data)
       if (!preserveError) setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }, [])
+  }, [applyStatus])
 
-  // 通知共享状态桥面板已打开（隐去悬浮卡并锁定本次会话不回弹），并消费快捷跳转目标。
+  const syncBridgeStatus = useCallback(async (patch: Partial<StatusResponse>): Promise<void> => {
+    if (alertBridge.getSnapshot().status !== null) {
+      alertBridge.patchStatus(patch)
+    } else {
+      await load(true)
+    }
+  }, [load])
+
+  // 通知共享状态桥面板已打开（隐去悬浮卡并锁定本次会话不回弹），收敛为单一状态桥轮询并同步最新状态与快捷跳转。
   useEffect(() => {
     alertBridge.setPanelOpen(true)
-    const initialTab = alertBridge.consumePendingTab()
-    if (initialTab !== null) setTab(initialTab)
-    const unsub = alertBridge.subscribe(() => {
+    const syncFromBridge = (): void => {
+      const snap = alertBridge.getSnapshot()
+      if (snap.status !== null && snap.status !== lastStatusRef.current) {
+        applyStatus(snap.status)
+      }
       const nextTab = alertBridge.consumePendingTab()
       if (nextTab !== null) setTab(nextTab)
-    })
+    }
+    syncFromBridge()
+    const unsub = alertBridge.subscribe(syncFromBridge)
+    const stopPoll = alertBridge.ensurePolling(fetchStatus)
+    void load()
     return () => {
+      stopPoll()
       unsub()
       alertBridge.setPanelOpen(false)
     }
-  }, [])
-
-  // 首次挂载拉取状态并启动周期刷新，实时同步后台巡查结果。
-  useEffect(() => {
-    void load()
-    const timer = setInterval(() => { void load(true) }, STATUS_POLL_MS)
-    return () => { clearInterval(timer) }
-  }, [load])
+  }, [applyStatus, load])
 
   const onLoadLogs = useCallback(async (): Promise<void> => {
     try {
@@ -168,6 +180,7 @@ export function UpdaterPanel(): JSX.Element {
       const res = await patchConfig(patch)
       setConfig(res.config)
       setError(null)
+      await syncBridgeStatus({ config: res.config })
       return res.config
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -178,6 +191,7 @@ export function UpdaterPanel(): JSX.Element {
   const onRescanHealth = (): Promise<void> => runAction('__health_scan__', async () => {
     const report = await fetchHealth(true)
     setHealth(report)
+    await syncBridgeStatus({ health: report })
   })
 
   const onRepairHealth = async (): Promise<HealthRepairResult | null> => {
@@ -186,7 +200,6 @@ export function UpdaterPanel(): JSX.Element {
       result = await repairHealth()
       setHealth(result.report)
       if (result.ok) showNotice(result.message)
-      else setError(result.message)
       await load(true)
     })
     return result
@@ -196,6 +209,7 @@ export function UpdaterPanel(): JSX.Element {
     const res = await setSnooze(action)
     if (!res.ok) { setError(res.message ?? '切换临时勿扰失败'); return }
     setSnoozeUntil(activeSnoozeUntil(res.snoozeUntil))
+    await syncBridgeStatus({ snoozeUntil: res.snoozeUntil })
     showNotice(res.message ?? (action === 'enable' ? '已开启临时勿扰 2 小时' : '已解除临时勿扰'))
   })
 

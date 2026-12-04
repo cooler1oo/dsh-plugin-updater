@@ -3,34 +3,15 @@ import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
 import type {
   ChangelogResult,
-  HistoryEntry,
-  PendingView,
-  RestartView,
   RollbackOption,
   Snapshot,
+  StatusResponse,
   UpdateOptions,
   UpdateResult,
   UpdaterConfig,
 } from '../shared/types.ts'
 
-/** 状态响应体。 */
-export interface StatusResponse {
-  snapshot: Snapshot
-  config: UpdaterConfig
-  history: HistoryEntry[]
-  /** 按插件维度的更新策略映射。 */
-  policies?: PluginPolicies
-  /** 已排进市场队列、还没落地的更新；没有时为 null。 */
-  pending?: PendingView | null
-  /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
-  restart?: RestartView | null
-  /** 本机健康体检摘要（短 TTL 缓存）。 */
-  health?: HealthReport
-  /** 当前有效临时勿扰截止时间；未开启或已过期为 null。 */
-  snoozeUntil?: string | null
-  /** 整秒归一化的宿主启动时间（ISO 字符串）。 */
-  bootStartedAt?: string
-}
+export type { StatusResponse }
 
 /** 请求 JSON。 */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

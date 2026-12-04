@@ -54,7 +54,11 @@ export function HealthPanel({
           <button
             className="upd-btn"
             disabled={scanning || repairing}
-            onClick={() => { void onRescan() }}
+            onClick={() => {
+              setConfirming(false)
+              setLastResult(null)
+              void onRescan()
+            }}
           >
             {scanning ? '体检中…' : '重新体检'}
           </button>

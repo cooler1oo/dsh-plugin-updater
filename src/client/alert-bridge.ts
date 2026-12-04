@@ -42,6 +42,7 @@ export interface AlertBridge {
   getSnapshot(): AlertBridgeSnapshot
   subscribe(listener: () => void): () => void
   onStatus(status: StatusResponse, nowMs?: number): void
+  patchStatus(patch: Partial<StatusResponse>, nowMs?: number): void
   setPanelOpen(open: boolean): void
   setOverlayMounted(mounted: boolean): void
   dismissToast(): void
@@ -136,10 +137,17 @@ export function createAlertBridge(options?: {
 
     if (!summary.hasAlerts) {
       toastVisible = false
-    } else if (snoozed) {
-      // 因开启临时勿扰使悬浮卡隐去或抑制后，本次会话锁定不再回弹。
+    } else if (snapshot.panelOpen) {
+      // 面板已打开期间拉回告警：用户已在面板顶部告警卡看到问题，锁定本次会话关面板后不回弹。
       toastVisible = false
       suppressedForSession = true
+    } else if (snoozed) {
+      // 仅在悬浮卡片实际展示中并因开启临时勿扰而隐去时，才锁定本次会话不回弹；
+      // 开机本就处于持久化勿扰期时不提前锁死，到期或手动解除后按规格恢复弹出 1 次。
+      if (toastVisible) {
+        suppressedForSession = true
+      }
+      toastVisible = false
     } else if (!toastVisible) {
       const lastPushedBoot = safeGetStorage(storage, ALERT_STORAGE_KEY)
       const allow = shouldShowAlertToast({
@@ -168,6 +176,11 @@ export function createAlertBridge(options?: {
       toastVisible,
       suppressedForSession,
     })
+  }
+
+  const patchStatus = (patch: Partial<StatusResponse>, nowMs: number = now()): void => {
+    if (snapshot.status === null) return
+    onStatus({ ...snapshot.status, ...patch }, nowMs)
   }
 
   const setPanelOpen = (open: boolean): void => {
@@ -243,6 +256,7 @@ export function createAlertBridge(options?: {
       return () => { listeners.delete(listener) }
     },
     onStatus,
+    patchStatus,
     setPanelOpen,
     setOverlayMounted,
     dismissToast,

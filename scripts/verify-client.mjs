@@ -14,6 +14,8 @@ globalThis.window = {
           return {
             useState: () => [null, () => {}],
             useEffect: () => {},
+            useLayoutEffect: () => {},
+            useRef: (v) => ({ current: v }),
             useCallback: (f) => f,
             useMemo: (f) => f(),
             createElement: (type, props, ...children) => ({ type, props, children }),

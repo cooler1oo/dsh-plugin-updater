@@ -4,7 +4,13 @@
 import type { RestartView } from '../shared/types.ts'
 
 /** 立即重启前的二次确认文案。 */
-const RESTART_CONFIRM_MESSAGE = '确定立即重启 DSH 以加载新版本吗？当前正在进行的对话可能会被中断。'
+export const RESTART_CONFIRM_MESSAGE = '确定立即重启 DSH 以加载新版本吗？当前正在进行的对话可能会被中断。'
+
+/** 弹出立即重启二次确认框（与 RestartCard 保持一致）。 */
+export function confirmRestart(): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  return window.confirm(RESTART_CONFIRM_MESSAGE)
+}
 
 /** 顶部待重启卡片。 */
 export function RestartCard({ restart, allowRestart, busy, onRestartNow, onDismiss }: {
@@ -19,8 +25,7 @@ export function RestartCard({ restart, allowRestart, busy, onRestartNow, onDismi
     : [{ packageName: restart.name, target: restart.target }]
 
   const handleRestartClick = (): void => {
-    const confirmed = window.confirm(RESTART_CONFIRM_MESSAGE)
-    if (!confirmed) return
+    if (!confirmRestart()) return
     void onRestartNow()
   }
 

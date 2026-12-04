@@ -7,12 +7,13 @@
  *
  * 严守 ADR-0005：全插件零 Windows 系统通知，绝不调用 Notification API。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AlertActionTarget, AlertSummary } from '../shared/alerts.ts'
 import type { AlertBridgeSnapshot, PanelTabTarget } from './alert-bridge.ts'
 import { alertBridge } from './alert-bridge.ts'
 import { fetchStatus, restartHost } from './api.ts'
+import { confirmRestart } from './restart-card.tsx'
 
 /** 悬浮卡片固定层级（高于常规内容，不遮挡宿主关键模态弹窗）。 */
 export const FLOATING_ALERT_Z_INDEX = 900
@@ -26,8 +27,9 @@ function useAlertBridge(): AlertBridgeSnapshot {
   return snap
 }
 
-/** 尝试点击侧栏更新台入口按钮以打开面板（宿主无显式编程式导航 API 时的兜底）。 */
+/** 尝试点击侧栏更新台入口按钮以打开面板（若面板已打开则不再点击，避免误关面板）。 */
 function focusUpdaterPanel(): void {
+  if (alertBridge.getSnapshot().panelOpen) return
   if (typeof document === 'undefined') return
   const trigger = document.querySelector<HTMLElement>('[data-updater-sidebar-icon="1"]')
   const btn = trigger?.closest('button') ?? trigger?.parentElement
@@ -39,15 +41,24 @@ function focusUpdaterPanel(): void {
 /** DSH 窗口左上角内置悬浮推送卡片。 */
 export function FloatingAlertCard({ summary }: { summary: AlertSummary }): JSX.Element {
   const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState<string | null>(null)
 
   const handleAction = async (target: AlertActionTarget): Promise<void> => {
     if (target === 'restart') {
+      if (!confirmRestart()) return
       setRestarting(true)
+      setRestartError(null)
       try {
-        await restartHost()
+        const res = await restartHost()
+        if (!res.ok) {
+          setRestartError(res.message ?? '重启失败，请稍后重试')
+          return
+        }
+        alertBridge.dismissToast()
+      } catch (cause) {
+        setRestartError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         setRestarting(false)
-        alertBridge.dismissToast()
       }
       return
     }
@@ -130,6 +141,15 @@ export function FloatingAlertCard({ summary }: { summary: AlertSummary }): JSX.E
           </div>
         ))}
       </div>
+
+      {restartError !== null ? (
+        <div
+          className="upd-notice err"
+          style={{ marginTop: 8, marginBottom: 0, fontSize: 11.5, padding: '6px 8px' }}
+        >
+          {restartError}
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -138,14 +158,15 @@ export function FloatingAlertCard({ summary }: { summary: AlertSummary }): JSX.E
 export function UpdaterOverlay(): JSX.Element | null {
   const snap = useAlertBridge()
 
-  useEffect(() => {
+  // 使用 useLayoutEffect 在浏览器绘制前同步注册覆盖层挂载态，消除晚挂载 1 帧双渲染闪烁。
+  useLayoutEffect(() => {
     alertBridge.setOverlayMounted(true)
-    const stopPoll = alertBridge.ensurePolling(fetchStatus)
     return () => {
       alertBridge.setOverlayMounted(false)
-      stopPoll()
     }
   }, [])
+
+  useEffect(() => alertBridge.ensurePolling(fetchStatus), [])
 
   if (!snap.toastVisible || !snap.summary.hasAlerts) return null
   return <FloatingAlertCard summary={snap.summary} />
@@ -234,6 +255,7 @@ export function PanelAlertCard({
               disabled={item.actionTarget === 'restart' && busy === '__restart__'}
               onClick={() => {
                 if (item.actionTarget === 'restart') {
+                  if (!confirmRestart()) return
                   void onRestartNow()
                 } else {
                   onNavigate(item.actionTarget === 'diagnostics' ? 'logs' : 'overview')
