@@ -5,6 +5,7 @@
  * 防重入控制与触发点收拢到这一处，对外只暴露窄接口。
  * 不依赖 update-flow：跨重启续做通过构造参数中的窄回调注入，构造即可用。
  */
+import { findUnresolvedFailures } from '../shared/alerts.ts'
 import type {
   DeferredState,
   HistoryEntry,
@@ -148,7 +149,7 @@ export interface DeferredCoordinatorDeps {
   runUpdate: DeferredRunUpdate
   /** 跨重启或市场排队收尾成功后的窄回调（默认无操作以兼容旧测试）。 */
   onUpdateSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
-  /** 当前是否处于持久化临时勿扰期（仅阻断 pending 阶段自动重启，绝不阻断跨重启收尾）。 */
+  /** 当前是否处于持久化临时勿扰期（阻断 settleDrain 与 pending 阶段自动重启，绝不阻断跨重启收尾）。 */
   isSnoozed?: () => boolean
   bootStartedAt: () => string
   log: (message: string) => void
@@ -159,7 +160,7 @@ export interface DeferredCoordinatorDeps {
 export interface DeferredCoordinator {
   /** 供更新编排登记与读取待办的统一队列接口。 */
   readonly queue: DeferredQueue
-  /** 收尾 drain 排队项（内置防重入）；返回是否确实落地结算了一条待办。 */
+  /** 收尾 drain 排队项（内置防重入与勿扰门控）；返回是否确实落地结算了一条待办。 */
   settleDrain(): Promise<boolean>
   /** 推进跨重启链路（内置防重入与孤儿记录认领）；区分停宿主前与重开后收尾。 */
   advanceRestart(waitForReady?: boolean): Promise<void>
@@ -220,6 +221,23 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (!inSnapshot()) {
         const installed = (await adapters.market.installedVersions())?.[name] ?? null
         if (installed !== null && installed === target) {
+          const alreadySucceeded = history.entries.some(
+            (entry) => entry.name === name && entry.to === target && entry.result === 'succeeded',
+          )
+          const hasUnresolvedFailure = findUnresolvedFailures(history.entries).some(
+            (entry) => entry.name === name,
+          )
+          if (!alreadySucceeded || hasUnresolvedFailure) {
+            await history.append(toHistoryEntry({
+              name,
+              from: '',
+              to: target,
+              result: 'succeeded',
+              status: 'succeeded',
+              finishedAt: new Date().toISOString(),
+              note: '重启后已由市场装好',
+            }, 'restart-resume'))
+          }
           return { ok: true, message: '重启后已由市场装好' }
         }
       }
@@ -242,6 +260,7 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
 
   const settleDrain = async (): Promise<boolean> => {
     if (settling) return false
+    if (deps.isSnoozed?.() === true) return false
     settling = true
     try {
       const pending = await stores.pending.load()

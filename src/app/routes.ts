@@ -12,6 +12,7 @@ import type {
   HistoryEntry,
   RollbackOption,
   Snapshot,
+  StatusResponse,
   UpdateOptions,
   UpdateResult,
 } from '../shared/types.ts'
@@ -89,7 +90,7 @@ export interface RouteDeps {
   /** 忽略当前待重启或失败的重启待办；可选以兼容旧调用方。 */
   dismissRestart?: () => Promise<{ ok: boolean; message?: string }>
   /** 读取本机健康体检报告（force=false 走短 TTL 缓存，force=true 强制重扫）。 */
-  health?: (options?: { force?: boolean }) => HealthReport
+  health?: (options?: { force?: boolean }) => Promise<HealthReport> | HealthReport
   /** 执行本机健康一键修复（内置并发互斥锁）。 */
   repairHealth?: () => Promise<HealthRepairResult>
   /** 读取当前有效临时勿扰截止时间（未开启或已过期返回 null）。 */
@@ -235,14 +236,14 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', async () => ({
+  get('status', async (): Promise<StatusResponse> => ({
     snapshot: state.snapshot,
     config: state.config,
     history: markEffective(await deps.history(), deps.bootStartedAt),
     policies: deps.policies !== undefined ? deps.policies() : {},
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
-    ...(deps.health !== undefined ? { health: deps.health({ force: false }) } : {}),
+    ...(deps.health !== undefined ? { health: await deps.health({ force: false }) } : {}),
     snoozeUntil: deps.snoozeUntil !== undefined ? deps.snoozeUntil() : null,
     ...(deps.bootStartedAt !== undefined ? { bootStartedAt: normalizeBootStartedAt(deps.bootStartedAt) } : {}),
     build: BUILD_STAMP,
@@ -297,12 +298,12 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     if (deps.dismissRestart === undefined) return { ok: false, message: '当前环境不支持忽略重启待办' }
     return await deps.dismissRestart()
   })
-  get('health', query => {
+  get('health', async query => {
     if (deps.health === undefined) {
       return { checkedAt: new Date().toISOString(), ok: false, scannedCount: 0, issues: [], error: '当前环境不支持本机健康体检' }
     }
     const force = query.get('force') !== '0'
-    return deps.health({ force })
+    return await deps.health({ force })
   })
   post('health-repair', async body => {
     if (body.confirm !== true) {

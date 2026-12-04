@@ -7,7 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeBootStartedAt } from './shared/alerts.ts'
 import type { UpdaterConfig } from './shared/types.ts'
-import { createDeferredQueue } from './domain/deferred.ts'
+import { createDeferredQueue, restartItemsOf } from './domain/deferred.ts'
 import { createHistoryRepository } from './domain/history.ts'
 import { createPolicyRepository } from './domain/policy.ts'
 import { createSnoozeRepository } from './domain/snooze.ts'
@@ -33,6 +33,7 @@ import { createRollbackController } from './app/rollback.ts'
 import { mountRoutes } from './app/routes.ts'
 import { createUpdateScheduler } from './app/scheduler.ts'
 import { createRunUpdate } from './app/update-flow.ts'
+import { createWriteLock } from './app/write-lock.ts'
 
 /** Cordis 插件名。 */
 export const name = 'dsh-plugin-updater'
@@ -66,13 +67,26 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     restart: { register: (pkgName, target, mode) => schedule(restartStore, pkgName, target, mode) },
   })
 
-  const healthController = createHealthController({ profile: adapters.profile, pnpm: adapters.pnpm, log: logInfo })
+  const writeLock = createWriteLock()
+
+  const healthController = createHealthController({
+    profile: adapters.profile,
+    pnpm: adapters.pnpm,
+    writeLock,
+    pendingRestartNames: async () => {
+      const saved = await restartStore.load()
+      return saved === null ? [] : restartItemsOf(saved).map((item) => item.packageName)
+    },
+    log: logInfo,
+  })
 
   const rollback = createRollbackController({
     market: adapters.market,
     pnpm: adapters.pnpm,
     history: historyRepo,
     deferred: deferredQueue,
+    writeLock,
+    invalidateHealth: () => healthController.invalidate(),
   })
 
   const runUpdate = createRunUpdate({ state, ...adapters, deferred: deferredQueue, rollback })
@@ -84,7 +98,10 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     stores: { pending: pendingStore, restart: restartStore },
     queue: deferredQueue,
     runUpdate,
-    onUpdateSucceeded: policyRepo.onUpdateSucceeded,
+    onUpdateSucceeded: async (pkgName, installedVersion) => {
+      await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
+      healthController.invalidate()
+    },
     isSnoozed: () => snoozeRepo.isActive(),
     bootStartedAt: () => bootStartedAt,
     log: logInfo,
@@ -99,6 +116,8 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
     snooze: snoozeRepo,
     coordinator,
     runUpdate,
+    writeLock,
+    invalidateHealth: () => healthController.invalidate(),
     bootStartedAt: () => bootStartedAt,
     log: logInfo,
     onError: logError,
@@ -122,7 +141,11 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
         health: (opts) => healthController.scan(opts),
         repairHealth: () => healthController.repair(),
         snoozeUntil: () => snoozeRepo.until(),
-        setSnooze: async (action) => action === 'enable' ? await snoozeRepo.activate() : (await snoozeRepo.clear(), null),
+        setSnooze: async (action) => {
+          if (action === 'enable') return await snoozeRepo.activate()
+          await snoozeRepo.clear()
+          return null
+        },
         rollback: (pkgName, version) => rollback.rollbackManual(pkgName, version),
         rollbackVersions: (pkgName) => rollback.options(pkgName),
         changelog: async (pkgName, target, from) => await changelog.fetch(pkgName, target, from),
@@ -189,7 +212,7 @@ export function apply(ctx: Context, config?: Partial<UpdaterConfig>): void {
       scheduleNext()
     })
 
-    const pendingTimer = setInterval(() => { if (!snoozeRepo.isActive()) void coordinator.settleDrain() }, 60_000)
+    const pendingTimer = setInterval(() => { void coordinator.settleDrain() }, 60_000)
     return () => {
       disposed = true
       rescheduleTick = null
