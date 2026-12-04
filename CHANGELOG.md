@@ -2,10 +2,11 @@
 
 ## [Unreleased]
 
-- **Post-M3 轻量加固与架构纯化（#84，#85–#87）**：
+- **Post-M3 轻量加固与架构纯化（#84，#85–#87；首次验收返工 #88，#89–#91）**：
   - **前端状态桥单调代际与写后强刷（#85）**：`src/client/alert-bridge.ts` 引入单调递增状态代际号与 `refreshStatus(fetcher, { force?: boolean })` 强刷通道，彻底阻断 20s 后台轮询在途响应覆写局部补丁或强刷结果；`src/client/view.tsx` 写操作完成后统一传 `force: true`；`src/client/alert-ui.tsx` 悬浮卡片立即重启成功后强刷状态桥；`src/client/health-panel.tsx` 二次确认框按 `fixableCount > 0` 门控并自动收起
   - **后端边界防御、启动卸载守卫与回环请求体加固（#86）**：`src/app/update-flow.ts` 排队守卫同包结算成功后立即裁剪内存快照并早退，避免重复安装与双写历史；`src/index.ts` 启动协程在关键异步等待点后检查 `disposed` 卸载标志，且延后至启动完成后暴露 `rescheduleTick`；`src/app/deferred-coordinator.ts` 跨重启续做调用 `detect()` 返回带 `error` 快照时不覆写既有内存快照（严守 `installed === target` 精确等值红线）；`src/app/routes.ts` 请求体增加 64KB 上限（超限 `413`）并显式校验普通 JSON 对象（畸形 JSON 或数组返回 `400`，空载荷继续兼容 `{}`）；修正 `tests/m3-r2.test.mjs` 注释与测试标题漂移
   - **全仓架构接缝纯化（D1–D3）与门禁复跑（#87）**：删除 `src/app/rollback.ts` 废弃旧导出（`RollbackApi`、`rollbackOne`、`maybeRollbackAfterUpdate`）并将既有回退测试等价迁移至 `RollbackController`；窄化 `src/infra/host-actions.ts` 返回类型为 `HostLifecycleActions = Omit<MachineActions, 'runUpdate'>` 并移除不可达市场直连代码；`src/infra/changelog.ts` 与 `src/infra/pnpm-update.ts` 统一复用 `src/infra/profile-file.ts` 的 `readInstalledVersion`，清理 `writePackageDep`/`reinstall` 零调用薄转发；同步活跃文档并复跑全量门禁（16 条路由 / 68 个源码文件 0 项架构违规 / 376 条单测 / 21/21 E2E 全部通过）
+  - **首次验收返工与边界收口（#88，#89–#91）**：`src/app/rollback.ts` 手动回退捕获 `market.rollback` 抛错返回结构化失败且严禁自动降级直装，`src/client/api.ts` 在 `!res.ok` 时优先透传 JSON `error`/`message`；`src/app/deferred-coordinator.ts` 提取 `reconcileSnapshotAfterDrain` 供后台 `settleDrain()` 与 `src/app/update-flow.ts` 排队守卫共用（支持快照目标升级时不误删/不早退并刷新局部变量 `installed`），`settleDrainItem` 返回实际落盘记录供早退复用，跨重启续做 `detect()` 报错时保快照、写日志并透传 `检测失败：…`（仍先执行 `installed === target` 精确等值短路）；`src/client/alert-bridge.ts` 在 `onStatus()` 递增代际后清空 `inflight`；`src/app/routes.ts` 补齐 `content-length` 预检与 413 `connection: 'close'`；`src/index.ts` 在 `historyRepo.load()` 后补 `disposed` 守卫并延后挂载 `pendingTimer`；收口微卫生项并复跑全量门禁（16 条路由 / 68 个源码文件 0 项架构违规 / 384 条单测 / 21/21 E2E 全部通过）
 
 - **M3：本机健康体检修复、持久化临时勿扰与三位一体内置推送提醒（#69–#72，首轮返工 #74–#77，二轮返工 #79–#82）**：
   - **本机健康体检与二次确认一键修复（#69）**：新增 `src/shared/health.ts`（三类异常契约与 `^`/`~` SemVer 范围满足度纯判定）、`src/domain/health.ts`（只读诊断启用清单丢失、包目录残缺、已装版本与清单不一致）与 `src/app/health.ts`（`/status` 15s 短 TTL 缓存、显式 `GET /health` 强刷、`POST /health-repair` 要求 `confirm: true` 二次确认并加并发互斥锁，修复后自动失效缓存）；诊断页新增 `src/client/health-panel.tsx`
