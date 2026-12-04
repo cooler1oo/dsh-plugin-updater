@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
-- **M3：本机健康体检修复、持久化临时勿扰与三位一体内置推送提醒（#69–#72）**：
+- **M3：本机健康体检修复、持久化临时勿扰与三位一体内置推送提醒（#69–#72，首轮返工 #74–#77，二轮返工 #79–#82）**：
   - **本机健康体检与二次确认一键修复（#69）**：新增 `src/shared/health.ts`（三类异常契约与 `^`/`~` SemVer 范围满足度纯判定）、`src/domain/health.ts`（只读诊断启用清单丢失、包目录残缺、已装版本与清单不一致）与 `src/app/health.ts`（`/status` 15s 短 TTL 缓存、显式 `GET /health` 强刷、`POST /health-repair` 要求 `confirm: true` 二次确认并加并发互斥锁，修复后自动失效缓存）；诊断页新增 `src/client/health-panel.tsx`
   - **持久化「临时勿扰 2 小时」与调度/启动重启门控（#70）**：新增 `src/shared/snooze.ts`、`src/domain/snooze.ts` 与 `src/infra/snooze-store.ts`，将 `snoozeUntil` 独立原子落盘至 `snooze-state.json`（重启仍有效、到期自动恢复、损坏安全回退）；调度器、延迟协调器与 `pendingTimer` 在勿扰期间暂停自动更新、`settleDrain` 与 `pending` 阶段自动重启；启动恢复先等 `snoozeRepo.load()` 完成再执行 `advanceRestart(true)`，且绝不阻断跨重启收尾阶段；新增 `POST /snooze` 与面板一键勿扰/解除控制
   - **三位一体内置推送提醒（#71）**：服务端下发整秒归一化 `bootStartedAt`；共享层 `src/shared/alerts.ts` 按优先级汇总健康异常、未解决更新失败（仅被更新的终态 `succeeded` 消除，不被 `skipped`/`deferred` 提前消除）与等待手动重启；前端 `src/client/alert-bridge.ts` 与 `src/client/alert-ui.tsx` 实现 `shell.overlay` 优先 + `createPortal(..., document.body)`（`z-index: 900`）降级悬浮卡片、侧栏 `⟳` 红点与面板顶部告警卡，单键 `localStorage` 每启动最多弹 1 次，打开面板或开启勿扰隐去后本次会话锁定不回弹；全插件严守零 Windows 系统通知红线
   - **端到端回归与活跃文档同步（#72）**：`scripts/e2e-host.mjs` 与 `scripts/e2e-run.mjs` 扩充至 19/19 场景（新增 M3 健康体检互斥修复、持久化 2 小时勿扰与跨重启收尾放行、整秒 `bootStartedAt` 与告警消除契约），单元测试增至 345 条（67 个源码文件 0 项架构违规、16 条路由冒烟通过）；同步全仓活跃文档并保持归档文档零改动
+  - **首次返工与跨控制器写锁闭环（#73，#74–#77）**：引入跨控制器共享写互斥锁 `src/app/write-lock.ts` 保护更新/修复/回退/重启；补齐路径安全校验、SemVer 5 类范围边界、待重启插件防误报/防写回、更新台自身保护、健康修复缓存失效闭环、持久化勿扰原子语义、跨重启短路补写历史与前端状态桥会话锁/单路轮询，并将 E2E 扩充至 21/21 场景、单测扩至 358 条（68 个源码文件 0 项架构违规）
+  - **二轮微型返工与架构深化（#78，#79–#82）**：将市场排队（drain）单条结算收拢为 `settleDrainItem` 单一权威入口，补齐排队守卫与 `forceRestart` 同进程收敛的策略/健康收口回调；将启动跨重启恢复并入调度器启动协程并由调度器持锁窄入口保护启动恢复与 60 秒排队收尾（避免非重入写锁死锁）；精确保留健康修复末尾新鲜缓存；深化 `src/client/alert-bridge.ts` 为客户端唯一状态源（在途状态请求去重、删除主面板 8 组镜像状态与双发请求、根治策略保存回滚、静默模式显式隐藏已弹出悬浮卡、重修前清空旧提示）；移除 `safePackageDir` 无增益转导出并统一复用共享层本地时间格式化、`STRICT_SEMVER_RE` 与适配器外部历史仓库注入；修正活跃文档并复跑全量门禁（16 条路由 / 68 个源码文件 0 项架构违规 / 368 条单测 / 21/21 E2E 全部通过）
 
 - **M2：多源更新说明兜底、更新记录筛选导出与插件稳定性画像（#63–#66）**：
   - **更新说明 4 级多源兜底与来源标注（#63）**：抽离纯解析器 `src/domain/changelog-parser.ts`（支持 Atom `releases.atom`、Keep a Changelog / Changesets / Conventional / Release Please / DSH / Setext 多格式 Markdown 状态机解析、严格 SemVer 2.0 `(from, to]` 区间过滤与 `MAX_RELEASE_BODY = 1000` 截断）；`src/infra/changelog.ts` 实现 4 级顺序降级（`github-release` → `repo-changelog`（支持 monorepo `directory` 与 jsDelivr 镜像）→ `npm-cdn`（公共源 jsDelivr → unpkg，私有 registry 自动跳过）→ `local-package`（经安全路径校验读取本机已安装包 `CHANGELOG.md`））；`GET /changelog` 透出 `source` 字段，前端实时日志展开时清晰标注来源

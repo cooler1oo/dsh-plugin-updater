@@ -155,11 +155,16 @@ const rollback = createRollbackController({
   writeLock,
   invalidateHealth: () => healthController.invalidate(),
 })
+const onDeferredUpdateSucceeded = async (pkgName, installedVersion) => {
+  await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
+  healthController.invalidate()
+}
 const runUpdate = createRunUpdate({
   state,
   ...adapters,
   deferred: deferredQueue,
   rollback,
+  onUpdateSucceeded: onDeferredUpdateSucceeded,
   log: (message) => { events.push('log:' + message) },
 })
 const coordinator = createDeferredCoordinator({
@@ -169,10 +174,7 @@ const coordinator = createDeferredCoordinator({
   stores: { pending: pendingStore, restart: restartStore },
   queue: deferredQueue,
   runUpdate,
-  onUpdateSucceeded: async (pkgName, installedVersion) => {
-    await policyRepo.onUpdateSucceeded(pkgName, installedVersion)
-    healthController.invalidate()
-  },
+  onUpdateSucceeded: onDeferredUpdateSucceeded,
   isSnoozed: () => snoozeRepo.isActive(),
   bootStartedAt: () => bootStartedAt,
   log: (message) => { events.push('log:' + message) },
