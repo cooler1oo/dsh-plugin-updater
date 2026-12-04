@@ -12,8 +12,8 @@ import { createHistoryStore, HISTORY_FILE } from '../lib/test/infra/history-stor
 import { createDeferredStore, PENDING_FILE, RESTART_FILE } from '../lib/test/infra/deferred-store.js'
 import { logInfo, readLogTail } from '../lib/test/infra/log.js'
 import { detect } from '../lib/test/infra/market.js'
-import { applyExemption, safePackageDir } from '../lib/test/infra/profile-file.js'
-import { reinstall, tarballUrl, writePackageDep } from '../lib/test/infra/pnpm-update.js'
+import { applyExemption, readInstalledVersion, safePackageDir, setDependency } from '../lib/test/infra/profile-file.js'
+import { directUpdate, tarballUrl } from '../lib/test/infra/pnpm-update.js'
 import { buildRelaunchCommand } from '../lib/test/infra/host-actions.js'
 import { parseReleases, pickReleases, repoFromPackage } from '../lib/test/infra/changelog.js'
 import * as domainRollback from '../lib/test/domain/rollback.js'
@@ -198,8 +198,9 @@ test('src/infra/log / market / profile-file / pnpm-update / host-actions / chang
 
   assert.equal(tarballUrl('@scope/demo', '1.2.3', 'https://registry.npmjs.org/'), 'https://registry.npmjs.org/@scope/demo/-/demo-1.2.3.tgz')
   assert.equal(safePackageDir('/tmp/profile', '../escape'), null)
-  assert.equal(typeof reinstall, 'function')
-  assert.equal(typeof writePackageDep, 'function')
+  assert.equal(typeof directUpdate, 'function')
+  assert.equal(typeof setDependency, 'function')
+  assert.equal(typeof readInstalledVersion, 'function')
 
   const cmd = buildRelaunchCommand('1234', "C:\\Program Files\\DSH\\App's.exe", true)
   assert.match(cmd, /taskkill\.exe \/PID 1234 \/T \/F/)

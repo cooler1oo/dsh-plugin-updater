@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { shouldAutoRollback } from '../lib/test/domain/rollback.js'
-import { rollbackOne, maybeRollbackAfterUpdate, createRollbackController, executeRollbackChannel } from '../lib/test/app/rollback.js'
+import { createRollbackController, executeRollbackChannel } from '../lib/test/app/rollback.js'
 import { createHistoryRepository, createMemoryStore } from '../lib/test/domain/history.js'
 import { createRunUpdate } from '../lib/test/app/update-flow.js'
 import { UpdaterState } from '../lib/test/domain/state.js'
@@ -16,42 +16,106 @@ test('自动回退需要三个条件同时成立', () => {
 })
 
 test('手动回退成功', async () => {
-  const api = { rollback: async () => ({ ok: true }), isBroken: async () => false }
-  const out = await rollbackOne(api, 'pkg', 'manual')
-  assert.equal(out.result, 'succeeded')
-  assert.equal(out.trigger, 'manual')
+  const repo = createHistoryRepository(createMemoryStore([
+    { name: 'pkg', from: '1.0.0', to: '1.1.0', operationId: 'op-1', result: 'succeeded', trigger: 'auto', status: 'succeeded', finishedAt: '2026-12-01T10:00:00.000Z' },
+  ]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => ({ ok: true }), isBroken: async () => false },
+    pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+    history: repo,
+  })
+  const out = await ctrl.rollbackManual('pkg')
+  assert.equal(out.ok, true)
+  assert.equal(repo.entries[0].trigger, 'manual')
 })
 
 test('回退失败带回原因', async () => {
-  const api = { rollback: async () => ({ ok: false, message: '没有上一版本' }), isBroken: async () => false }
-  const out = await rollbackOne(api, 'pkg', 'manual')
-  assert.equal(out.result, 'failed')
-  assert.match(out.message, /上一版本/)
+  const repo = createHistoryRepository(createMemoryStore([
+    { name: 'pkg', from: '1.0.0', to: '1.1.0', operationId: 'op-1', result: 'succeeded', trigger: 'auto', status: 'succeeded', finishedAt: '2026-12-01T10:00:00.000Z' },
+  ]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => ({ ok: false, message: '没有上一版本' }), isBroken: async () => false },
+    pnpm: { install: async () => ({ ok: false, detail: '直装失败' }) },
+    history: repo,
+  })
+  const out = await ctrl.rollbackManual('pkg')
+  assert.equal(out.ok, false)
+  assert.match(out.message ?? '', /上一版本/)
 })
 
 test('回退接口抛错时记为失败而不是崩溃', async () => {
-  const api = { rollback: async () => { throw new Error('网络中断') }, isBroken: async () => false }
-  const out = await rollbackOne(api, 'pkg', 'manual')
-  assert.equal(out.result, 'failed')
-  assert.match(out.message, /网络中断/)
+  const repo = createHistoryRepository(createMemoryStore([]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => { throw new Error('网络中断') }, isBroken: async () => true },
+    pnpm: { install: async () => ({ ok: false, detail: 'fail' }) },
+    history: repo,
+  })
+  const out = await ctrl.maybeAutoRollback({
+    name: 'pkg',
+    fromVersion: '1.0.0',
+    failure: { code: 'X', message: '' },
+    operationId: 'op-1',
+    configAllows: true,
+  })
+  assert.equal(out?.result, 'failed')
+  assert.match(out?.message ?? '', /网络中断/)
 })
 
 test('插件未损坏时不自动回退', async () => {
-  const api = { rollback: async () => ({ ok: true }), isBroken: async () => false }
-  const out = await maybeRollbackAfterUpdate(api, 'pkg', { code: 'X', message: '' }, true)
+  const repo = createHistoryRepository(createMemoryStore([]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => ({ ok: true }), isBroken: async () => false },
+    pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+    history: repo,
+  })
+  const out = await ctrl.maybeAutoRollback({
+    name: 'pkg',
+    fromVersion: '1.0.0',
+    failure: { code: 'X', message: '' },
+    operationId: 'op-1',
+    configAllows: true,
+  })
   assert.equal(out, null)
 })
 
 test('插件损坏且配置允许时自动回退', async () => {
-  const api = { rollback: async () => ({ ok: true }), isBroken: async () => true }
-  const out = await maybeRollbackAfterUpdate(api, 'pkg', { code: 'X', message: '' }, true)
-  assert.equal(out.trigger, 'auto')
-  assert.equal(out.result, 'succeeded')
+  const repo = createHistoryRepository(createMemoryStore([]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => ({ ok: true }), isBroken: async () => true },
+    pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+    history: repo,
+  })
+  const out = await ctrl.maybeAutoRollback({
+    name: 'pkg',
+    fromVersion: '1.0.0',
+    failure: { code: 'X', message: '' },
+    operationId: 'op-1',
+    configAllows: true,
+  })
+  assert.equal(out?.trigger, 'auto')
+  assert.equal(out?.result, 'succeeded')
 })
 
 test('配置关闭自动回退时不动手', async () => {
-  const api = { rollback: async () => ({ ok: true }), isBroken: async () => true }
-  const out = await maybeRollbackAfterUpdate(api, 'pkg', { code: 'X', message: '' }, false)
+  const repo = createHistoryRepository(createMemoryStore([]))
+  await repo.load()
+  const ctrl = createRollbackController({
+    market: { rollback: async () => ({ ok: true }), isBroken: async () => true },
+    pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+    history: repo,
+  })
+  const out = await ctrl.maybeAutoRollback({
+    name: 'pkg',
+    fromVersion: '1.0.0',
+    failure: { code: 'X', message: '' },
+    operationId: 'op-1',
+    configAllows: false,
+  })
   assert.equal(out, null)
 })
 

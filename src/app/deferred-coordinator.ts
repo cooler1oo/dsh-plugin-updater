@@ -27,7 +27,7 @@ import type { HistoryRepository } from '../domain/history.ts'
 import type { MachineActions } from '../domain/restart-machine.ts'
 import { resume, schedule } from '../domain/restart-machine.ts'
 import type { UpdaterState } from '../domain/state.ts'
-import type { HostActionOptions } from '../infra/host-actions.ts'
+import type { HostActionOptions, HostLifecycleActions } from '../infra/host-actions.ts'
 import type { RepairPnpmPort, RepairProfilePort } from './repair.ts'
 import { repairRemoved } from './repair.ts'
 import { toHistoryEntry } from './updater.ts'
@@ -59,7 +59,7 @@ export interface DeferredMarketPort extends DrainMarketPort {
 /** 协调器所需的 profile 窄端口。 */
 export interface DeferredProfilePort extends RepairProfilePort {
   /** 重启链路需要的宿主动作（含启用插件）。 */
-  hostActions(options?: HostActionOptions): MachineActions
+  hostActions(options?: HostActionOptions): HostLifecycleActions
 }
 
 /** 排队收尾结算所需的历史写入窄端口。 */
@@ -254,7 +254,10 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
     }),
     runUpdate: async (name: string, target: string) => {
       const inSnapshot = (): boolean => state.snapshot.items.some((item) => item.name === name)
-      if (!inSnapshot()) state.setSnapshot(await adapters.market.detect())
+      if (!inSnapshot()) {
+        const fresh = await adapters.market.detect()
+        if (fresh.error === undefined) state.setSnapshot(fresh)
+      }
       if (!inSnapshot()) {
         const installed = (await adapters.market.installedVersions())?.[name] ?? null
         if (installed !== null && installed === target) {

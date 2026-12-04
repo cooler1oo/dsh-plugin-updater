@@ -137,10 +137,9 @@ export function safePackageDir(dir: string, name: string): string | null {
 }
 
 /** 读取 node_modules/<name>/package.json 中的实际版本号；目录残缺或无效时返回 null。 */
-export function readInstalledVersion(name: string): string | null {
-  const dir = profileDir()
-  if (dir === null) return null
-  const pkgDir = safePackageDir(dir, name.trim())
+export function readInstalledVersion(name: string, baseDir: string | null = profileDir()): string | null {
+  if (baseDir === null) return null
+  const pkgDir = safePackageDir(baseDir, name.trim())
   if (pkgDir === null) return null
   const pkgPath = join(pkgDir, 'package.json')
   if (!existsSync(pkgPath)) return null

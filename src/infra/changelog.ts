@@ -17,7 +17,7 @@ import {
   parseReleases,
   pickReleases,
 } from '../domain/changelog-parser.ts'
-import { profileDir, readDependency, safePackageDir } from './profile-file.ts'
+import { profileDir, readDependency, readInstalledVersion, safePackageDir } from './profile-file.ts'
 
 export type { ChangelogResult, ChangelogSource, ReleaseNote }
 export { MAX_RELEASE_BODY, parseMarkdownChangelog, parseReleases, pickReleases }
@@ -160,19 +160,7 @@ export function readLocalPackageChangelog(pkgName: string): string | null {
  * 读取本机已安装包的当前版本号（优先包内 `package.json`，兜底 profile 依赖声明）。
  */
 export function readLocalPackageVersion(pkgName: string): string | null {
-  const dir = profileDir()
-  if (dir === null) return null
-  const pkgDir = safePackageDir(dir, pkgName)
-  if (pkgDir !== null) {
-    const pkgJson = join(pkgDir, 'package.json')
-    if (existsSync(pkgJson)) {
-      try {
-        const parsed = JSON.parse(readFileSync(pkgJson, 'utf8')) as { version?: unknown }
-        if (typeof parsed.version === 'string' && parsed.version.trim() !== '') return parsed.version.trim()
-      } catch { /* ignore */ }
-    }
-  }
-  return readDependency(pkgName)
+  return readInstalledVersion(pkgName) ?? readDependency(pkgName)
 }
 
 /** 默认带超时的文本拉取实现。 */
