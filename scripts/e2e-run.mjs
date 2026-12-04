@@ -1,6 +1,6 @@
 /**
  * 自动化端到端 E2E 验证脚本：
- * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果（16/16 场景）。
+ * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果（19/19 场景）。
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 const { filterHistoryEntries, buildHistoryMarkdown } = await import('../lib/test/shared/history-export.js')
 const { computePluginStability } = await import('../lib/test/shared/stability.js')
 const { buildDiagnosticsMarkdown } = await import('../lib/test/shared/diagnostics-export.js')
+const { summarizeAlerts, findUnresolvedFailures } = await import('../lib/test/shared/alerts.js')
 
 const hostScript = fileURLToPath(new URL('./e2e-host.mjs', import.meta.url))
 const child = spawn(process.execPath, [hostScript], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -556,7 +557,124 @@ try {
   assert.ok(diagnosticsMd.includes('C:\\Users\\<USER>\\'), '综合诊断包应将历史与日志中的本机用户名脱敏为 <USER>')
   assert.equal(diagnosticsMd.includes('Alice'), false, '综合诊断包不得泄露原始用户名 Alice')
 
-  console.log('E2E ALL PASSED: 16/16 end-to-end scenarios verified against live host', baseUrl)
+
+  // 17. M3-1 本机健康体检三类异常扫描（^/~ 不误报）、短 TTL 缓存与并发互斥一键修复（#69）
+  const injHealth = await req('/e2e/inject-health')
+  assert.equal(injHealth.status, 200)
+
+  const stHealth1 = await req('/plugins/dsh-plugin-updater/status')
+  assert.equal(stHealth1.status, 200)
+  assert.equal(stHealth1.json.health.ok, false)
+  const hKinds = stHealth1.json.health.issues.map((i) => `${i.name}:${i.kind}`).sort()
+  assert.deepEqual(
+    hKinds,
+    ['pkg-b:missing-bundle', 'pkg-b:version-mismatch', 'pkg-c:broken-package'],
+    '应识别三类异常且满足 ^1.0.0 的 pkg-a 不误报',
+  )
+  const readsAfterFirst = (await req('/e2e/state')).json.healthScanReads
+  // 短 TTL 缓存：再次 /status 不增加扫盘次数
+  await req('/plugins/dsh-plugin-updater/status')
+  assert.equal((await req('/e2e/state')).json.healthScanReads, readsAfterFirst, '/status 应复用短 TTL 体检缓存')
+  // 显式 GET /health 强刷重扫
+  const forceHealth = await req('/plugins/dsh-plugin-updater/health')
+  assert.equal(forceHealth.status, 200)
+  assert.equal((await req('/e2e/state')).json.healthScanReads, readsAfterFirst + 1, 'GET /health 应强制重扫')
+
+  // 未二次确认返回 400
+  const unconfirmedRepair = await req('/plugins/dsh-plugin-updater/health-repair', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+  })
+  assert.equal(unconfirmedRepair.status, 400, '未携带 confirm:true 的修复请求必须返回 400')
+
+  // 并发两次一键修复：一次成功，一次被互斥锁拦截返回 busy:true
+  const [repA, repB] = await Promise.all([
+    req('/plugins/dsh-plugin-updater/health-repair', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+    }),
+    req('/plugins/dsh-plugin-updater/health-repair', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }),
+    }),
+  ])
+  const repairResults = [repA.json, repB.json]
+  const okRepair = repairResults.find((r) => r.ok === true)
+  const busyRepair = repairResults.find((r) => r.busy === true)
+  assert.ok(okRepair, '并发修复应有一次正常完成: ' + JSON.stringify(repairResults))
+  assert.ok(busyRepair, '并发修复另一次应被互斥锁拦截')
+  assert.equal(okRepair.repaired, 3)
+  assert.equal(okRepair.report.ok, true, '修复完成后最新体检报告应为健康')
+
+  // 18. M3-2 持久化「临时勿扰 2 小时」重启恢复、阻断自动更新/pending 自动重启且不阻断跨重启收尾（#70）
+  const badSnooze = await req('/plugins/dsh-plugin-updater/snooze', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'invalid' }),
+  })
+  assert.equal(badSnooze.status, 400, '非法勿扰参数必须返回 400')
+
+  const snoozeOn = await req('/plugins/dsh-plugin-updater/snooze', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'enable' }),
+  })
+  assert.equal(snoozeOn.status, 200)
+  assert.equal(snoozeOn.json.ok, true)
+  assert.equal(typeof snoozeOn.json.snoozeUntil, 'string')
+
+  // 模拟进程重启从 snooze-state.json 恢复勿扰状态
+  const reloadedSnooze = await req('/e2e/reload-snooze')
+  assert.equal(reloadedSnooze.json.snoozeUntil, snoozeOn.json.snoozeUntil, '重启后 snooze-state.json 勿扰应保持有效')
+
+  // 开启 autoUpdate + 新版本 + pending auto 重启：勿扰期内 /e2e/tick 均被阻断
+  await req('/plugins/dsh-plugin-updater/config', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ autoUpdate: true, activeWindow: '00:00-23:59' }),
+  })
+  await req('/e2e/publish?name=pkg-a&target=1.4.0')
+  await req('/e2e/seed-restart?phase=pending&mode=auto&name=pkg-a&target=1.4.0')
+  await req('/e2e/tick')
+  const stDuringSnooze = await req('/e2e/state')
+  assert.notEqual(stDuringSnooze.json.installed['pkg-a'], '1.4.0', '勿扰期间不得执行后台自动更新')
+  assert.equal(stDuringSnooze.json.store?.phase, 'pending', '勿扰期间不得推进 pending 自动重启')
+
+  // 跨过重启边界进入 relaunching：即使仍在勿扰期内也必须无条件收敛完成
+  await req('/e2e/seed-restart?phase=relaunching&mode=auto&name=pkg-a&target=1.4.0')
+  await req('/e2e/tick')
+  const stAfterPostRestart = await req('/e2e/state')
+  assert.equal(stAfterPostRestart.json.store, null, '跨重启收尾绝不被勿扰阻断，应无条件收敛清空待办')
+
+  // 手动解除勿扰
+  const snoozeOff = await req('/plugins/dsh-plugin-updater/snooze', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'clear' }),
+  })
+  assert.equal(snoozeOff.status, 200)
+  assert.equal(snoozeOff.json.snoozeUntil, null)
+
+  // 19. M3-3 整秒归一化 bootStartedAt 与告警消除契约（失败不被 skipped/deferred 提前消除，仅被更新的 succeeded 消除）（#71）
+  const stBoot = await req('/plugins/dsh-plugin-updater/status')
+  assert.equal(stBoot.status, 200)
+  assert.match(stBoot.json.bootStartedAt, /\.000Z$/, 'bootStartedAt 必须按整秒归一化（.000Z）')
+
+  // 给 pkg-alert 写入失败，再写入更晚的 skipped 与 deferred -> 失败告警仍保留
+  await req('/e2e/seed-history?name=pkg-alert&count=1&result=failed&trigger=auto&note=模拟更新失败')
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  await req('/e2e/seed-history?name=pkg-alert&count=1&result=skipped&trigger=auto&note=跳过')
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  await req('/e2e/seed-history?name=pkg-alert&count=1&result=deferred&trigger=auto&note=排队中')
+
+  const stAlert1 = await req('/plugins/dsh-plugin-updater/status')
+  const unresolved1 = findUnresolvedFailures(stAlert1.json.history)
+  assert.ok(unresolved1.some((e) => e.name === 'pkg-alert'), 'skipped/deferred 不得提前消除 pkg-alert 的失败告警')
+  const summary1 = summarizeAlerts({
+    health: stAlert1.json.health,
+    history: stAlert1.json.history,
+    restart: stAlert1.json.restart,
+    allowRestart: stAlert1.json.config?.allowRestart,
+  })
+  assert.equal(summary1.hasAlerts, true)
+
+  // 给 pkg-alert 写入更晚的终态 succeeded -> pkg-alert 失败告警消除
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  await req('/e2e/seed-history?name=pkg-alert&count=1&result=succeeded&trigger=auto&note=更新成功')
+  const stAlert2 = await req('/plugins/dsh-plugin-updater/status')
+  const unresolved2 = findUnresolvedFailures(stAlert2.json.history)
+  assert.equal(unresolved2.some((e) => e.name === 'pkg-alert'), false, '更新的终态 succeeded 应消除 pkg-alert 的失败告警')
+
+  console.log('E2E ALL PASSED: 19/19 end-to-end scenarios verified against live host', baseUrl)
 } finally {
   child.kill()
 }
