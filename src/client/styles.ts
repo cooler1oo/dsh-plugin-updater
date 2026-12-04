@@ -69,6 +69,7 @@ const CSS = `
 .upd-day { display:flex; align-items:center; gap:10px; margin:14px 0 8px;
   color:#94a7c4; font-size:11.5px; font-weight:700; letter-spacing:.06em; }
 .upd-day::after { content:''; flex:1; height:1px; background:#1b3050; }
+.upd-filter-bar { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin-bottom:10px; }
 .upd-pager { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin-top:12px; }
 .upd-pages { display:flex; gap:4px; flex-wrap:wrap; }
 .upd-page { min-width:28px; padding:4px 7px; text-align:center; }

@@ -1,7 +1,7 @@
 /**
  * 浏览器与自动化端到端测试用的假宿主（批量更新场景）。
  *
- * 复用生产 UpdateScheduler，消除双份调度实现漂移：
+ * 复用生产 UpdateScheduler 与 createChangelogClient，消除双份调度实现漂移：
  * 三个插件同时可更新，手动「全部更新」依次装完不自动重启，
  * 点击一键重启或后台巡查按真实生产语义推进。
  */
@@ -16,6 +16,7 @@ process.env.DSH_PLUGIN_DATA_DIR = mkdtempSync(join(tmpdir(), 'updater-e2e-'))
 
 const { UpdaterState } = await import('../lib/test/domain/state.js')
 const { ConfigStore } = await import('../lib/test/infra/config-store.js')
+const { createChangelogClient } = await import('../lib/test/infra/changelog.js')
 const { createRunUpdate } = await import('../lib/test/app/update-flow.js')
 const { createDeferredStore, PENDING_FILE, RESTART_FILE } = await import('../lib/test/infra/deferred-store.js')
 const { createHistoryStore } = await import('../lib/test/infra/history-store.js')
@@ -151,6 +152,90 @@ const scheduler = createUpdateScheduler({
   onError: (where, error) => { events.push(`error:${where}:${String(error)}`) },
 })
 
+// ---- 真实多源更新说明客户端（注入假 fetchText 与假本地包，覆盖 Tier 1 / Tier 2 / Tier 4）----
+const PKG_A_ATOM = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.0</id>
+    <title>pkg-a v1.2.0</title>
+    <content type="html">&lt;p&gt;1.2.0 增量优化&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.1.0</id>
+    <title>pkg-a v1.1.0</title>
+    <content type="html">&lt;p&gt;从 1.0.0 升级到 1.1.0 的模拟发布说明&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.0.0</id>
+    <title>pkg-a v1.0.0</title>
+    <content type="html">&lt;p&gt;首个版本&lt;/p&gt;</content>
+  </entry>
+</feed>`
+
+const PKG_B_CHANGELOG = `# Changelog
+
+## [Unreleased]
+
+- 未发布草稿，不应出现在区间结果里
+
+## [1.2.0] - 2026-12-03
+
+### Added
+- 新增仓库 CHANGELOG 多源兜底支持
+
+## [1.1.0] - 2026-12-01
+
+### Fixed
+- 修复区间筛选边界
+
+## [1.0.0] - 2026-11-01
+
+- 初始发布
+`
+
+const PKG_C_LOCAL_CHANGELOG = `# pkg-c Changelog
+
+## 1.2.0
+
+- 本地包兜底新增离线说明解析
+
+## 1.1.0
+
+- 本地包兜底修复兼容性
+
+## 1.0.0
+
+- 初始版本
+`
+
+const PKG_NPM_CDN_CHANGELOG = `# pkg-npm-cdn Changelog
+
+## 1.2.0
+
+- npm CDN 兜底新增变更说明
+
+## 1.1.0
+
+- npm CDN 兜底初始说明
+`
+
+const REMOTE_FIXTURES = new Map([
+  ['https://registry.npmjs.org/pkg-a/latest', JSON.stringify({ repository: { url: 'https://github.com/acme/pkg-a.git' } })],
+  ['https://registry.npmjs.org/pkg-b/latest', JSON.stringify({ repository: { url: 'https://github.com/acme/pkg-b.git' } })],
+  ['https://registry.npmjs.org/pkg-c/latest', JSON.stringify({ name: 'pkg-c' })],
+  ['https://github.com/acme/pkg-a/releases.atom', PKG_A_ATOM],
+  ['https://raw.githubusercontent.com/acme/pkg-b/HEAD/CHANGELOG.md', PKG_B_CHANGELOG],
+  ['https://registry.npmjs.org/pkg-npm-cdn/latest', JSON.stringify({ name: 'pkg-npm-cdn' })],
+  ['https://cdn.jsdelivr.net/npm/pkg-npm-cdn@1.2.0/CHANGELOG.md', PKG_NPM_CDN_CHANGELOG],
+])
+
+const changelogClient = createChangelogClient({
+  registryOf: async () => 'https://registry.npmjs.org',
+  fetchText: async (url) => REMOTE_FIXTURES.get(url) ?? null,
+  readLocalChangelog: (name) => (name === 'pkg-c' ? PKG_C_LOCAL_CHANGELOG : null),
+  installedVersionOf: (name) => installed[name] ?? null,
+})
+
 // ---- 宿主 Web 服务 ----
 const routes = new Map()
 const webServer = {
@@ -172,22 +257,7 @@ function mountAll() {
     dismissRestart: scheduler.dismissRestart,
     rollback: (name, version) => rollback.rollbackManual(name, version),
     rollbackVersions: (name) => rollback.options(name),
-    changelog: async (name, target, from) => {
-      if (!name || !target) return { kind: 'none', commits: [], releases: [] }
-      return {
-        kind: 'releases',
-        commits: [],
-        releases: [
-          {
-            tag: `v${target}`,
-            title: `${name} v${target}`,
-            body: from
-              ? `从 ${from} 升级到 ${target} 的模拟发布说明`
-              : `${target} 的模拟发布说明`,
-          },
-        ],
-      }
-    },
+    changelog: (name, target, from) => changelogClient.fetch(name, target, from),
     history: async () => historyRepo.entries,
     policies: () => policyRepo.all(),
     updatePolicy: (name, patch) => policyRepo.update(name, patch),
@@ -267,19 +337,31 @@ const server = createServer((req, res) => {
     }
     if (url.pathname === '/e2e/seed-history') {
       const total = Math.max(1, Number(url.searchParams.get('count') ?? '210') || 210)
+      const seedName = url.searchParams.get('name') || 'pkg-seed'
+      const rawResult = url.searchParams.get('result') || 'succeeded'
+      const seedResult = ['succeeded', 'failed', 'deferred', 'skipped'].includes(rawResult) ? rawResult : 'succeeded'
+      const rawTrigger = url.searchParams.get('trigger') || 'auto'
+      const seedTrigger = ['auto', 'manual', 'restart-resume'].includes(rawTrigger) ? rawTrigger : 'auto'
+      const seedNote = url.searchParams.get('note') ?? 'e2e 历史记录种子'
       const tailAppend = Math.min(5, total)
       const bulkCount = total - tailAppend
       const now = Date.now()
-      const makeSeedEntry = (idx) => ({
-        name: 'pkg-seed',
-        from: `1.0.${idx}`,
-        to: `1.0.${idx + 1}`,
-        result: 'succeeded',
-        status: 'succeeded',
-        trigger: 'auto',
-        finishedAt: new Date(now - (total - idx) * 1000).toISOString(),
-        note: 'e2e 历史记录种子',
-      })
+      const makeSeedEntry = (idx) => {
+        const entry = {
+          name: seedName,
+          from: `1.0.${idx}`,
+          to: `1.0.${idx + 1}`,
+          result: seedResult,
+          status: seedResult === 'failed' ? 'retryable' : seedResult,
+          trigger: seedTrigger,
+          finishedAt: new Date(now - (total - 1 - idx) * 1000).toISOString(),
+          note: seedNote,
+        }
+        if (seedResult === 'failed') {
+          entry.failure = { code: 'E2E_SEED_FAIL', message: seedNote }
+        }
+        return entry
+      }
       if (bulkCount > 0) {
         const bulk = []
         for (let i = bulkCount - 1; i >= 0; i -= 1) bulk.push(makeSeedEntry(i))
@@ -287,6 +369,9 @@ const server = createServer((req, res) => {
       }
       for (let i = bulkCount; i < total; i += 1) {
         await historyRepo.append(makeSeedEntry(i))
+      }
+      if (seedResult === 'failed') {
+        events.push(`log:seed-failed:${seedName}:${seedNote}`)
       }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ total: historyRepo.entries.length }))

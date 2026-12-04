@@ -18,9 +18,19 @@ function timeOf(iso: string): number {
   return Number.isFinite(at) ? at : -Infinity
 }
 
-/** 判断是否为回退操作自身产生的记录（含直装回退与重启改口后的回退记录）。 */
+/** 判断备注是否属于手动回退操作自身产生的记录（含直装回退与重启改口后的回退记录）。 */
+export function isRollbackNote(note: unknown): boolean {
+  return typeof note === 'string' && note.startsWith('回退')
+}
+
+/** 判断备注是否包含异常自动回退标记（由更新流在损坏失败后触发）。 */
+export function isAutoRollbackNote(note: unknown): boolean {
+  return typeof note === 'string' && note.includes('已自动回退')
+}
+
+/** 判断是否为回退操作自身产生的记录（供手动回退候选列表排除）。 */
 function isRollbackRecord(entry: HistoryEntry): boolean {
-  return typeof entry.note === 'string' && entry.note.startsWith('回退')
+  return isRollbackNote(entry.note)
 }
 
 /**

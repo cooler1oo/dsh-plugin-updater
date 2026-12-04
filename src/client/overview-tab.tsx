@@ -4,7 +4,7 @@
 import type { PluginPolicies } from '../shared/policy.ts'
 import { summarizeUpdates } from '../shared/policy.ts'
 import type { HistoryEntry, Snapshot, UpdaterConfig } from '../shared/types.ts'
-import { LiveLog } from './records.tsx'
+import { LiveLog } from './live-log.tsx'
 import { formatLocalDateTime } from './format.ts'
 
 /** 概览标签页：状态卡片 + 实时更新日志。 */

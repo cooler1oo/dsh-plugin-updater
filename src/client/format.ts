@@ -49,3 +49,32 @@ export function formatLogLine(line: string): string {
   if (Number.isNaN(at.getTime())) return line
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}` + line.slice(iso.length)
 }
+
+/** 浏览器端触发文本文件下载；无 DOM / SSR 环境下安全空操作。 */
+export function downloadTextFile(
+  filename: string,
+  content: string,
+  mimeType = 'text/markdown;charset=utf-8',
+): void {
+  if (
+    typeof document === 'undefined'
+    || typeof Blob === 'undefined'
+    || typeof URL === 'undefined'
+    || typeof URL.createObjectURL !== 'function'
+  ) {
+    return
+  }
+  const blob = new Blob([content], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.style.display = 'none'
+    document.body?.append(link)
+    link.click()
+    link.remove()
+  } finally {
+    if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  }
+}

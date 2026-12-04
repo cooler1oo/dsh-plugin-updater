@@ -157,7 +157,13 @@ export function UpdaterPanel(): JSX.Element {
     const res = await updatePolicy(name, patch)
     if (!res.ok) { setError(res.message ?? '更新策略失败'); return }
     setPolicies(res.policies ?? {})
-    showNotice(patch.reset === true ? `已恢复 ${name} 默认更新策略` : `已更新 ${name} 的更新策略`)
+    if (patch.reset === true) {
+      showNotice(`已恢复 ${name} 默认更新策略`)
+    } else if (patch.stabilityDismissedAt !== undefined && patch.manualOnly === undefined && patch.skipVersion === undefined) {
+      showNotice(`已忽略 ${name} 的稳定性建议`)
+    } else {
+      showNotice(`已更新 ${name} 的更新策略`)
+    }
   })
 
   if (error !== null && snapshot === null) {
@@ -244,7 +250,15 @@ export function UpdaterPanel(): JSX.Element {
       ) : null}
 
       {tab === 'logs' ? (
-        <DiagnosticsTab logs={logs} onLoadLogs={onLoadLogs} />
+        <DiagnosticsTab
+          config={config}
+          policies={policies}
+          history={history}
+          logs={logs}
+          busy={busy}
+          onLoadLogs={onLoadLogs}
+          onUpdatePolicy={onUpdatePolicy}
+        />
       ) : null}
     </div>
   )

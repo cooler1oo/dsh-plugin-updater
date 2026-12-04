@@ -1,10 +1,14 @@
 /**
  * 自动化端到端 E2E 验证脚本：
- * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果。
+ * 拉起真实的 scripts/e2e-host.mjs HTTP 服务，走完完整用户旅程并断言每一步结果（16/16 场景）。
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+
+const { filterHistoryEntries, buildHistoryMarkdown } = await import('../lib/test/shared/history-export.js')
+const { computePluginStability } = await import('../lib/test/shared/stability.js')
+const { buildDiagnosticsMarkdown } = await import('../lib/test/shared/diagnostics-export.js')
 
 const hostScript = fileURLToPath(new URL('./e2e-host.mjs', import.meta.url))
 const child = spawn(process.execPath, [hostScript], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -385,7 +389,174 @@ try {
   assert.equal(stAfterConfirmed.status, 200)
   assert.equal(stAfterConfirmed.json.policies['pkg-a'], undefined, 'GET /status 中不应残留已清理的 approvedMajorVersion')
 
-  console.log('E2E ALL PASSED: 13/13 end-to-end scenarios verified against live host', baseUrl)
+  await req('/plugins/dsh-plugin-updater/restart-dismiss', { method: 'POST' })
+
+  // 14. M2-1 多源更新说明（#63）：验证 github-release / repo-changelog / npm-cdn / local-package 四级来源标注、(from, to] 区间过滤与 Markdown 解析
+  const clGithub = await req('/plugins/dsh-plugin-updater/changelog?name=pkg-a&target=1.1.0&from=1.0.0')
+  assert.equal(clGithub.status, 200)
+  assert.equal(clGithub.json.kind, 'releases')
+  assert.equal(clGithub.json.source, 'github-release', 'pkg-a 应命中 Tier 1 github-release')
+  assert.deepEqual(
+    clGithub.json.releases.map((r) => r.tag),
+    ['v1.1.0'],
+    'pkg-a (1.0.0, 1.1.0] 应仅包含 v1.1.0，排除 v1.0.0 与 v1.2.0',
+  )
+
+  const clRepo = await req('/plugins/dsh-plugin-updater/changelog?name=pkg-b&target=1.2.0&from=1.0.0')
+  assert.equal(clRepo.status, 200)
+  assert.equal(clRepo.json.kind, 'releases')
+  assert.equal(clRepo.json.source, 'repo-changelog', 'pkg-b 应降级命中 Tier 2 repo-changelog')
+  assert.deepEqual(
+    clRepo.json.releases.map((r) => r.tag),
+    ['1.2.0', '1.1.0'],
+    'pkg-b Markdown 解析与 (1.0.0, 1.2.0] 区间过滤应排除 Unreleased 与 1.0.0',
+  )
+  assert.match(clRepo.json.releases[0].body, /仓库 CHANGELOG 多源兜底/)
+
+  const clNpmCdn = await req('/plugins/dsh-plugin-updater/changelog?name=pkg-npm-cdn&target=1.2.0&from=1.1.0')
+  assert.equal(clNpmCdn.status, 200)
+  assert.equal(clNpmCdn.json.kind, 'releases')
+  assert.equal(clNpmCdn.json.source, 'npm-cdn', 'pkg-npm-cdn 无 GitHub 仓库时应降级命中 Tier 3 npm-cdn')
+  assert.deepEqual(
+    clNpmCdn.json.releases.map((r) => r.tag),
+    ['1.2.0'],
+    'pkg-npm-cdn (1.1.0, 1.2.0] 区间过滤应仅包含 1.2.0',
+  )
+  assert.match(clNpmCdn.json.releases[0].body, /npm CDN 兜底新增变更说明/)
+
+  const clLocal = await req('/plugins/dsh-plugin-updater/changelog?name=pkg-c&target=1.2.0&from=1.0.0')
+  assert.equal(clLocal.status, 200)
+  assert.equal(clLocal.json.kind, 'releases')
+  assert.equal(clLocal.json.source, 'local-package', 'pkg-c 应降级命中 Tier 4 local-package')
+  assert.deepEqual(
+    clLocal.json.releases.map((r) => r.tag),
+    ['1.2.0', '1.1.0'],
+    'pkg-c 本地包 CHANGELOG 解析与 (1.0.0, 1.2.0] 区间过滤应准确',
+  )
+  assert.match(clLocal.json.releases[0].body, /离线说明解析/)
+
+  // 15. M2-3 稳定性画像与忽略时间戳持久化（#65）：造 3 次失败触发低稳定性、POST /policy 写入与校验、忽略不阻断批量更新、新失败后自动复现
+  const sensitiveFailNote = '安装失败：无法访问 C:\\Users\\Alice\\AppData\\Local\\dsh\\plugins\\pkg-c'
+  const seedFail3 = await req(
+    `/e2e/seed-history?name=pkg-c&count=3&result=failed&trigger=auto&note=${encodeURIComponent(sensitiveFailNote)}`,
+  )
+  assert.equal(seedFail3.status, 200)
+
+  const stBeforeDismiss = await req('/plugins/dsh-plugin-updater/status')
+  assert.equal(stBeforeDismiss.status, 200)
+  const stabBefore = computePluginStability(stBeforeDismiss.json.history, stBeforeDismiss.json.policies)
+  const pkgCBefore = stabBefore.find((item) => item.name === 'pkg-c')
+  assert.ok(pkgCBefore !== undefined, '稳定性画像应包含 pkg-c')
+  assert.ok(pkgCBefore.failedCount >= 3, 'pkg-c 失败次数应至少为 3')
+  assert.equal(pkgCBefore.isLowStability, true, 'pkg-c 应触发低稳定性阈值')
+  assert.equal(pkgCBefore.suggestionVisible, true, '忽略前应展示低稳定性建议')
+  assert.ok(typeof pkgCBefore.lastIncidentAt === 'string' && pkgCBefore.lastIncidentAt !== '')
+
+  // 15a. 非法时间戳返回 400
+  const badDismiss = await req('/plugins/dsh-plugin-updater/policy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'pkg-c', stabilityDismissedAt: 'not-a-timestamp' }),
+  })
+  assert.equal(badDismiss.status, 400, '非法 stabilityDismissedAt 必须返回 400')
+
+  // 15b. 合法写入 stabilityDismissedAt 并在 GET /status 透出，忽略建议生效
+  const dismissStab = await req('/plugins/dsh-plugin-updater/policy', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'pkg-c', stabilityDismissedAt: pkgCBefore.lastIncidentAt }),
+  })
+  assert.equal(dismissStab.status, 200)
+  assert.equal(dismissStab.json.ok, true)
+  assert.equal(dismissStab.json.policies['pkg-c']?.stabilityDismissedAt, pkgCBefore.lastIncidentAt)
+
+  const stAfterDismiss = await req('/plugins/dsh-plugin-updater/status')
+  assert.equal(stAfterDismiss.status, 200)
+  assert.equal(
+    stAfterDismiss.json.policies['pkg-c']?.stabilityDismissedAt,
+    pkgCBefore.lastIncidentAt,
+    'GET /status 应透出 stabilityDismissedAt',
+  )
+  const stabDismissed = computePluginStability(stAfterDismiss.json.history, stAfterDismiss.json.policies)
+  const pkgCDismissed = stabDismissed.find((item) => item.name === 'pkg-c')
+  assert.equal(pkgCDismissed?.isLowStability, true)
+  assert.equal(pkgCDismissed?.suggestionVisible, false, '写入忽略时间戳后建议应被抑制')
+
+  // 15c. stabilityDismissedAt 不影响批量更新门控
+  await req('/e2e/publish?name=pkg-c&target=1.3.0')
+  const updAllWithDismiss = await req('/plugins/dsh-plugin-updater/update-all', { method: 'POST' })
+  assert.equal(updAllWithDismiss.status, 200)
+  assert.equal(updAllWithDismiss.json.ok, true)
+  assert.equal(updAllWithDismiss.json.done, 1, '仅有 stabilityDismissedAt 不得阻塞 update-all 批量更新')
+  const e2eAfterDismissBatch = await req('/e2e/state')
+  assert.equal(e2eAfterDismissBatch.json.installed['pkg-c'], '1.3.0')
+  assert.equal(
+    e2eAfterDismissBatch.json.policies['pkg-c']?.stabilityDismissedAt,
+    pkgCBefore.lastIncidentAt,
+    '更新成功后应保留 stabilityDismissedAt',
+  )
+  await req('/plugins/dsh-plugin-updater/restart-dismiss', { method: 'POST' })
+
+  // 15d. 新增一次更晚的失败后，建议自动重新浮现
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const seedFailNew = await req(
+    `/e2e/seed-history?name=pkg-c&count=1&result=failed&trigger=manual&note=${encodeURIComponent(sensitiveFailNote)}`,
+  )
+  assert.equal(seedFailNew.status, 200)
+
+  const stReappear = await req('/plugins/dsh-plugin-updater/status')
+  assert.equal(stReappear.status, 200)
+  const stabReappear = computePluginStability(stReappear.json.history, stReappear.json.policies)
+  const pkgCReappear = stabReappear.find((item) => item.name === 'pkg-c')
+  assert.ok(pkgCReappear !== undefined && pkgCReappear.failedCount >= 4)
+  assert.equal(pkgCReappear.suggestionVisible, true, '新增失败晚于忽略时间后，低稳定性建议应自动重新浮现')
+
+  // 16. M2-2 / M2-3 筛选与 <USER> 脱敏导出（#64 & #65）：基于 live host 真实 status 与 logs 验证筛选准确性、Markdown 完整结构与零用户名泄露
+  const logs16 = await req('/plugins/dsh-plugin-updater/logs')
+  assert.equal(logs16.status, 200)
+  assert.ok(
+    logs16.json.lines.some((line) => line.includes('Alice')),
+    'live host 原始运行日志应包含未脱敏的测试路径以便验证脱敏',
+  )
+
+  const filteredPkgCFailed = filterHistoryEntries(stReappear.json.history, { plugin: 'pkg-c', status: 'failed' })
+  assert.ok(filteredPkgCFailed.length >= 4, '按 pkg-c + failed 筛选应命中全部失败记录')
+  for (const entry of filteredPkgCFailed) {
+    assert.equal(entry.name, 'pkg-c')
+    assert.equal(entry.result, 'failed')
+  }
+  assert.ok(
+    filteredPkgCFailed.some((entry) => (entry.note ?? '').includes('Alice')),
+    'live host 原始历史记录应包含未脱敏的测试路径以便验证脱敏',
+  )
+
+  const historyMd = buildHistoryMarkdown(stReappear.json.history, { plugin: 'pkg-c', status: 'failed' })
+  assert.match(historyMd, /^# DSH 插件更新记录/m)
+  assert.match(historyMd, /筛选条件：插件：`pkg-c` · 状态：仅失败/)
+  assert.match(historyMd, /\| 时间 \| 插件 \| 版本变更 \| 结果 \| 触发方式 \| 备注 \/ 失败原因 \|/)
+  assert.ok(historyMd.includes('C:\\Users\\<USER>\\'), '历史 Markdown 导出应将本机用户名脱敏为 <USER>')
+  assert.equal(historyMd.includes('Alice'), false, '历史 Markdown 导出不得泄露原始用户名 Alice')
+
+  const diagnosticsMd = buildDiagnosticsMarkdown({
+    config: stReappear.json.config,
+    policies: stReappear.json.policies,
+    history: stReappear.json.history,
+    logs: logs16.json.lines,
+  })
+  for (const heading of [
+    '# DSH 插件更新台综合诊断包',
+    '## 全局配置摘要',
+    '## 插件更新策略清单',
+    '## 插件稳定性画像（近 30 天）',
+    '## 最近更新记录摘要',
+    '## 最近运行日志',
+  ]) {
+    assert.ok(diagnosticsMd.includes(heading), `综合诊断包应包含区块：${heading}`)
+  }
+  assert.ok(diagnosticsMd.includes('pkg-c'), '综合诊断包应包含 pkg-c 稳定性与记录信息')
+  assert.ok(diagnosticsMd.includes('稳定性偏低'), '综合诊断包稳定性画像应标注低稳定性状态')
+  assert.ok(diagnosticsMd.includes('C:\\Users\\<USER>\\'), '综合诊断包应将历史与日志中的本机用户名脱敏为 <USER>')
+  assert.equal(diagnosticsMd.includes('Alice'), false, '综合诊断包不得泄露原始用户名 Alice')
+
+  console.log('E2E ALL PASSED: 16/16 end-to-end scenarios verified against live host', baseUrl)
 } finally {
   child.kill()
 }

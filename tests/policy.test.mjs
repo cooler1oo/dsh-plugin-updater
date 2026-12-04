@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 import {
   applyPolicyPatch,
   compareSemver,
+  hasAnyPolicy,
   hasRestrictedPolicy,
+  isMajorGuardBlocked,
+  summarizeUpdates,
   isPolicyBlocked,
   isVersionNewer,
   normalizePolicies,
@@ -267,4 +270,45 @@ test('createPolicyStore：读写 policies.json，并对缺失/损坏/非法字�
     else process.env.DSH_PLUGIN_DATA_DIR = prevDir
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('stabilityDismissedAt：归一化、补丁更新/清除、hasAnyPolicy 与 hasRestrictedPolicy 边界及拦截无关性', () => {
+  const iso = '2026-12-01T08:30:00.000Z'
+
+  // 合法时间戳保留，非法值忽略
+  assert.deepEqual(normalizePolicy({ stabilityDismissedAt: ` ${iso} ` }), {
+    stabilityDismissedAt: iso,
+  })
+  assert.equal(normalizePolicy({ stabilityDismissedAt: 'not-a-date' }), null)
+  assert.equal(normalizePolicy({ stabilityDismissedAt: '12345' }), null)
+  assert.equal(normalizePolicy({ stabilityDismissedAt: '' }), null)
+
+  // hasAnyPolicy 必须纳入，hasRestrictedPolicy 不得纳入
+  assert.equal(hasAnyPolicy({ stabilityDismissedAt: iso }), true)
+  assert.equal(hasRestrictedPolicy({ stabilityDismissedAt: iso }), false)
+
+  // 不影响 isPolicyBlocked / isMajorGuardBlocked / summarizeUpdates
+  const dismissedOnly = { stabilityDismissedAt: iso }
+  assert.equal(isPolicyBlocked(dismissedOnly, '1.2.0'), false)
+  assert.equal(isMajorGuardBlocked({ installed: '1.0.0', target: '1.2.0' }, dismissedOnly), false)
+  assert.deepEqual(
+    summarizeUpdates([{ name: 'pkg-a', installed: '1.0.0', target: '1.2.0' }], { 'pkg-a': dismissedOnly }),
+    { total: 1, autoEligible: 1, majorPending: 0, restricted: 0 },
+  )
+
+  // applyPolicyPatch：写入、保留、null/空串清除与 reset 清空
+  const p1 = applyPolicyPatch(undefined, { stabilityDismissedAt: iso })
+  assert.deepEqual(p1, { stabilityDismissedAt: iso })
+
+  const p2 = applyPolicyPatch(p1 ?? undefined, { manualOnly: true })
+  assert.deepEqual(p2, { manualOnly: true, stabilityDismissedAt: iso })
+
+  const p3 = applyPolicyPatch(p2 ?? undefined, { stabilityDismissedAt: null })
+  assert.deepEqual(p3, { manualOnly: true })
+
+  const p4 = applyPolicyPatch(p1 ?? undefined, { stabilityDismissedAt: '' })
+  assert.equal(p4, null)
+
+  const p5 = applyPolicyPatch(p2 ?? undefined, { reset: true })
+  assert.equal(p5, null)
 })
