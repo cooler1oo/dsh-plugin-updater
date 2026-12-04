@@ -6,6 +6,7 @@
  * 不依赖 update-flow：跨重启续做通过构造参数中的窄回调注入，构造即可用。
  */
 import { findUnresolvedFailures } from '../shared/alerts.ts'
+import { compareSemver } from '../shared/policy.ts'
 import type {
   DeferredState,
   HistoryEntry,
@@ -90,6 +91,13 @@ export interface SettleDrainItemDeps {
   label?: string
 }
 
+/** 判定已装版本是否已满足目标版本：target 为空或 SemVer 上 target <= installed 时满足，非法 SemVer 回退精确等值。 */
+export function isTargetSatisfied(target: string | null, installed: string): boolean {
+  if (target === null) return true
+  const cmp = compareSemver(target, installed)
+  return cmp === null ? target === installed : cmp <= 0
+}
+
 /** 排队结算成功后同步对账内存快照：目标已满足则移除，已有更高目标则原地刷新已装版本。 */
 export function reconcileSnapshotAfterDrain(
   state: Pick<UpdaterState, 'snapshot' | 'setSnapshot'>,
@@ -100,7 +108,7 @@ export function reconcileSnapshotAfterDrain(
   if (!items.some((entry) => entry.name === packageName)) return
   const nextItems = items.flatMap((entry) => {
     if (entry.name !== packageName) return [entry]
-    if (entry.target === null || entry.target === installedVersion) return []
+    if (isTargetSatisfied(entry.target, installedVersion)) return []
     return [{ ...entry, installed: installedVersion }]
   })
   state.setSnapshot({ ...state.snapshot, items: nextItems })
@@ -138,16 +146,6 @@ export async function settleDrainItem(
   const suffix = deps.label === undefined ? '' : `（${deps.label}）`
   deps.log(`排队更新收尾${suffix} ${pending.packageName}：${decision.kind}`)
   return entry
-}
-
-/** 排队收尾：把一次延迟更新的判定写成历史。 */
-export async function settleDeferred(
-  history: SettleHistoryPort,
-  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
-  decision: SettledVerdict,
-  trigger: Trigger = 'auto',
-): Promise<HistoryEntry[]> {
-  return await history.append(buildSettledEntry(pending, decision, trigger))
 }
 
 /**

@@ -20,11 +20,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const body = typeof res.json === 'function'
       ? await res.json().catch(() => null) as { error?: unknown; message?: unknown } | null
       : null
-    const detail = typeof body?.error === 'string' && body.error !== ''
-      ? body.error
-      : typeof body?.message === 'string' && body.message !== ''
-        ? body.message
-        : null
+    const rawError = typeof body?.error === 'string' ? body.error.trim() : ''
+    const rawMessage = typeof body?.message === 'string' ? body.message.trim() : ''
+    const detail = rawError !== '' ? rawError : rawMessage !== '' ? rawMessage : null
     throw new Error(detail ?? `HTTP ${res.status}`)
   }
   return await res.json() as T

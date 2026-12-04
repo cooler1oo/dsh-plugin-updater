@@ -13,7 +13,7 @@ import { logInfo } from '../infra/log.ts'
 import type { ConfigFile } from '../infra/profile-file.ts'
 import { applyExemption } from '../infra/profile-file.ts'
 import type { DrainMarketPort, SettleHistoryPort } from './deferred-coordinator.ts'
-import { drainDecision, reconcileSnapshotAfterDrain, settleDrainItem } from './deferred-coordinator.ts'
+import { drainDecision, isTargetSatisfied, reconcileSnapshotAfterDrain, settleDrainItem } from './deferred-coordinator.ts'
 import type { RepairPnpmPort, RepairProfilePort } from './repair.ts'
 import { repairRemoved } from './repair.ts'
 import type { RollbackController } from './rollback.ts'
@@ -153,7 +153,7 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
       if (decision.kind === 'succeeded') {
         reconcileSnapshotAfterDrain(state, queued.packageName, decision.to)
         if (queued.packageName === name) {
-          if (item.target === null || item.target === decision.to) {
+          if (isTargetSatisfied(item.target, decision.to)) {
             return {
               ...settledEntry,
               ok: true,
