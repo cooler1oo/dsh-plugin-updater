@@ -5,15 +5,28 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - run: npm run check
-      - run: npm run smoke
-      - run: node scripts/verify-client.mjs
+          cache: npm
+      - name: 安装依赖
+        run: npm ci
+      - name: 类型检查、架构守卫、单元测试与构建
+        run: npm run check
+      - name: 路由冒烟校验
+        run: npm run smoke
+      - name: 前端产物校验
+        run: node scripts/verify-client.mjs
+      - name: 主分支端到端全链路验证
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/e2e-run.mjs
