@@ -1,6 +1,6 @@
 # 插件更新台 · dsh-plugin-updater
 
-自动检测并更新本机 DSH 插件，支持按插件设置更新策略与大版本护栏，把每次更新记成看得懂的中文日志；支持多源更新说明兜底、更新记录筛选与脱敏导出、近 30 天插件稳定性画像与脱敏诊断包，遇到需要重启时支持自动整批收口或顶部一键重启。
+自动检测并更新本机 DSH 插件，支持按插件设置更新策略与大版本护栏，把每次更新记成看得懂的中文日志；支持多源更新说明兜底、更新记录筛选与脱敏导出、近 30 天插件稳定性画像、本机健康体检与一键修复、持久化临时勿扰 2 小时及窗口内三位一体内置推送提醒（零 Windows 系统通知），遇到需要重启时支持自动整批收口或顶部一键重启。
 
 ## 它解决什么问题
 
@@ -12,7 +12,8 @@ DSH 装的插件会不断出新版本。手动一个个去插件页点更新很�
 - 自动按批次安装，并在需要时自动添加发布年龄豁免；
 - **插件更新策略与大版本护栏**：支持按插件设置「仅手动更新」或「跳过当前版本」（独立存于 `policies.json`）；遇到跨主版本升级（如 `1.x → 2.0.0`）时，自动巡查与「全部更新」默认拦截且不刷实时日志，需在列表页二次确认后按目标主版本放行；
 - **手动与自动重启解耦**：后台自动更新会在整批装完后统一走完整重启链路；手动单条/全部更新或直装回退不会擅自关闭 DSH，而是在顶部待重启卡片提供带二次确认的「立即重启 DSH」一键按钮；
-- **多源更新说明、筛选导出与稳定性画像**：每次更新都写进实时日志（按保留期清理、5000 条安全兜底上限），失败给中文原因，成功可展开按 4 级多源兜底（GitHub Release → 仓库 `CHANGELOG.md` → 公共 npm CDN → 本地已安装包）查看升级区间发布说明与来源标注；支持按插件/状态筛选并一键导出已将用户名脱敏为 `<USER>` 的 `.md` 记录；诊断页提供近 30 天插件稳定性画像（一键转仅手动或忽略建议）与脱敏综合诊断包导出。
+- **多源更新说明、筛选导出与稳定性画像**：每次更新都写进实时日志（按保留期清理、5000 条安全兜底上限），失败给中文原因，成功可展开按 4 级多源兜底（GitHub Release → 仓库 `CHANGELOG.md` → 公共 npm CDN → 本地已安装包）查看升级区间发布说明与来源标注；支持按插件/状态筛选并一键导出已将用户名脱敏为 `<USER>` 的 `.md` 记录；诊断页提供近 30 天插件稳定性画像（一键转仅手动或忽略建议）与脱敏综合诊断包导出；
+- **本机健康体检、持久化临时勿扰与内置推送提醒**：诊断页支持三类本机异常只读扫描（排除待重启插件、`^`/`~` SemVer 不误报）与二次确认受控一键修复（跨控制器共享写锁、保护更新台自身）；支持持久化「临时勿扰 2 小时」（`snooze-state.json`，绝不阻断跨重启收尾）；侧栏红点、面板顶部告警卡与窗口内悬浮推送卡片三位一体联动（单键去重每启动最多 1 次、会话抑制锁防回弹、全插件零 Windows 系统通知）。
 
 ## 安装
 
@@ -59,13 +60,13 @@ dsh plugin --profile desktop add dsh-plugin-updater
 
 ## HTTP 接口（16 条）
 
-所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`，含 `policies`）、历史与日志（`GET /history`、`GET /logs`）、回退与多源发布说明（`GET /rollback-versions`、`GET /changelog` 透出 `source`）、检测与更新（`POST /refresh`、`POST /update` 支持 `confirmMajor`、`POST /update-all`）、回退/配置/策略（`POST /rollback`、`POST /config`、`POST /policy` 支持 `stabilityDismissedAt`）、一键重启控制（`POST /restart`、`POST /restart-dismiss`）、本机健康体检与修复（`GET /health`、`POST /health-repair`）以及临时勿扰控制（`POST /snooze`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
+所有接口挂在 `/plugins/dsh-plugin-updater/` 下且仅允许本机同源回环访问，包括状态查询（`GET /status`，含 `policies`、`health`、`snoozeUntil`、`bootStartedAt`）、历史与日志（`GET /history`、`GET /logs`）、回退与多源发布说明（`GET /rollback-versions`、`GET /changelog` 透出 `source`）、检测与更新（`POST /refresh`、`POST /update` 支持 `confirmMajor`、`POST /update-all`）、回退/配置/策略（`POST /rollback`、`POST /config`、`POST /policy` 支持 `stabilityDismissedAt`）、一键重启控制（`POST /restart`、`POST /restart-dismiss`）、本机健康体检与修复（`GET /health`、`POST /health-repair`）以及临时勿扰控制（`POST /snooze`）。完整接口表见 [docs/插件说明.md](docs/插件说明.md)。
 
 ## 详细说明
 
-- [docs/插件说明.md](docs/插件说明.md)：机制细节、模块架构、10 项配置、13 条接口、本机数据与已知限制
+- [docs/插件说明.md](docs/插件说明.md)：机制细节、模块架构、10 项配置、16 条接口、本机数据与已知限制
 - [docs/功能与预期效果.md](docs/功能与预期效果.md)：能力清单、预期效果、达标判据与验证状态
-- [docs/功能池.md](docs/功能池.md)：M1/M2 已交付留痕、M3 后续规划与暂缓构想
+- [docs/功能池.md](docs/功能池.md)：M1/M2/M3 已交付留痕与暂缓构想
 - [GLOSSARY.md](GLOSSARY.md)：领域术语表
 - [docs/adr/0004-layered-architecture.md](docs/adr/0004-layered-architecture.md)：单向四层架构与自动化架构守卫决策
 - [docs/adr/0005-in-app-notifications.md](docs/adr/0005-in-app-notifications.md)：内置推送提醒与零 Windows 系统通知策略决策
@@ -93,14 +94,20 @@ DSH 有一层保护：新版本发布后要观察一段时间才允许安装，�
 - 仅在 Windows 桌面版 DSH（Electron）上验证，其它平台的重启适配列入 [docs/功能池.md](docs/功能池.md)。
 - 重启过程可能造成窗口短暂闪动，「重启时隐藏窗口」只能减轻。
 
+## 交付里程碑
+
+- **M1 策略与大版本护栏（#57–#60）**：历史记录上限解耦（5000 条安全兜底）、独立 `policies.json` 与 `POST /policy`、大版本护栏与 `confirmMajor` 二次确认、概览拆分计数与设置页策略集中管理（13 条路由 / 298 条单测 / 13/13 E2E）。
+- **M2 可观测与稳定性（#63–#66）**：4 级多源更新说明兜底与 `source` 标注、实时日志筛选/日期联动与 `<USER>` 脱敏 `.md` 导出、近 30 天插件稳定性画像与 `stabilityDismissedAt` 忽略复现、脱敏综合诊断包导出（57 文件 0 违规 / 327 条单测 / 16/16 E2E）。
+- **M3 健康体检、临时勿扰与内置推送（#69–#72、返工 #74–#77）**：本机健康体检与跨控制器共享写锁一键修复（待重启防误报、更新台自身保护）、持久化「临时勿扰 2 小时」（`snooze-state.json` 原子语义与跨重启收尾放行）、三位一体内置推送提醒（单路状态桥、整秒 `bootStartedAt` 单键去重、会话抑制锁与零 Windows 系统通知）（16 条路由 / 68 文件 0 违规 / 358 条单测 / 21/21 E2E）。
+
 ## 开发与验证
 
 ```bash
 npm install
-npm run check                  # 类型检查 + 架构守卫（67 文件 0 违规）+ 345 条单元测试 + 构建 lib/
+npm run check                  # 类型检查 + 架构守卫（68 文件 0 违规）+ 358 条单元测试 + 构建 lib/
 npm run smoke                  # 宿主路由冒烟与严格 getter 校验（16 条路由）
 node scripts/verify-client.mjs # 客户端入口与 slots（含 shell.overlay）校验
-node scripts/e2e-run.mjs       # 19/19 自动化端到端验证（复用 UpdateScheduler 假宿主）
+node scripts/e2e-run.mjs       # 21/21 自动化端到端验证（复用 UpdateScheduler 假宿主与真实 createAlertBridge）
 ```
 
 ## 许可

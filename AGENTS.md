@@ -31,16 +31,16 @@
 
 ## 真实模块结构
 
-采用单向四层高内聚低耦合架构（`shared ← domain ← infra ← app`，`client → shared`，详见 `docs/adr/0004-layered-architecture.md`），共 67 个源码文件，`src/` 根目录仅保留 `index.ts` 与 `host-shims.d.ts`：
+采用单向四层高内聚低耦合架构（`shared ← domain ← infra ← app`，`client → shared`，详见 `docs/adr/0004-layered-architecture.md`），共 68 个源码文件，`src/` 根目录仅保留 `index.ts` 与 `host-shims.d.ts`：
 
 - `src/shared/`（零外部依赖）：`types.ts`、`config.ts`、`policy.ts`、`health.ts`（本机健康体检契约与 `^`/`~` SemVer 范围满足度）、`snooze.ts`（临时勿扰 2 小时契约与时间判定）、`alerts.ts`（三位一体内置告警汇总、失败消除规则与整秒 `bootStartedAt` 频控）、`failure-rules.ts`、`failure-messages.ts`、`rollback-policy.ts`、`history-export.ts`、`stability.ts`、`diagnostics-export.ts`、`views.ts`。
 - `src/domain/`（纯业务逻辑，白名单仅允许相对导入 `./*` 与 `../shared/*`，严禁任何外部或宿主模块）：`changelog-parser.ts`、`detector.ts`、`exemption.ts`、`failure.ts`、`health.ts`（三类本机异常纯只读诊断）、`history.ts`（`HistoryRepository` 与 `HISTORY_SAFETY_LIMIT = 5000`）、`policy.ts`（`PolicyRepository`）、`snooze.ts`（`SnoozeRepository`）、`deferred.ts`、`restart-machine.ts`、`rollback.ts`、`state.ts`。
 - `src/infra/`（全部文件系统/网络/子进程 I/O）：`storage.ts`、`config-store.ts`、`policy-store.ts`、`snooze-store.ts`（`snooze-state.json` 独立原子存储）、`history-store.ts`、`deferred-store.ts`、`log.ts`、`market.ts`、`pnpm-update.ts`、`profile-file.ts`（含只读 `readDependencies`/`readInstalledVersion`）、`host-actions.ts`、`changelog.ts`。
-- `src/app/`（应用编排与接口装配）：`adapters.ts`、`updater.ts`、`repair.ts`、`health.ts`（`HealthController`：短 TTL 缓存与并发互斥修复）、`rollback.ts`、`update-flow.ts`、`deferred-coordinator.ts`、`scheduler.ts`、`routes.ts`（16 条同源回环 HTTP 路由）。
+- `src/app/`（应用编排与接口装配）：`write-lock.ts`（跨控制器共享写互斥锁）、`adapters.ts`、`updater.ts`、`repair.ts`、`health.ts`（`HealthController`：短 TTL 缓存与并发互斥修复）、`rollback.ts`、`update-flow.ts`、`deferred-coordinator.ts`、`scheduler.ts`、`routes.ts`（16 条同源回环 HTTP 路由）。
 - `src/index.ts`：Cordis 插件纯装配入口，组装四层依赖、挂载路由与定时巡查。
 - `src/client/`（React 四标签前端，仅允许依赖 `src/shared/`）：`index.tsx`、`view.tsx`、`alert-bridge.ts`、`alert-ui.tsx`、`health-panel.tsx`、`overview-tab.tsx`、`list-tab.tsx`、`diagnostics-tab.tsx`、`stability-panel.tsx`、`settings-tab.tsx`、`form-controls.tsx`、`pager.tsx`、`live-log.tsx`、`success-records.tsx`、`restart-card.tsx`、`api.ts`、`format.ts`、`styles.ts`、`dsh-shims.d.ts`。
-- `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单（67 个源码文件 0 违规）。
-- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler` 与 `createChangelogClient` 的自动化端到端测试宿主与 19 项全链路校验（345 条单元测试 + 16 条路由冒烟 + 19/19 E2E）。
+- `scripts/check-arch.mjs`：自动化架构守卫（`npm run arch` / `npm run check` 门禁），校验零循环依赖、零逆向跨层、白名单层隔离、单文件 ≤ 450 行与 `src/` 根目录白名单（68 个源码文件 0 违规）。
+- `scripts/e2e-host.mjs` & `scripts/e2e-run.mjs`：复用 `UpdateScheduler`、`createChangelogClient` 与真实 `createAlertBridge` 的自动化端到端测试宿主与 21 项全链路校验（358 条单元测试 + 16 条路由冒烟 + 21/21 E2E）。
 
 ## 关键技术依据（查证过）
 
