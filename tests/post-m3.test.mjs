@@ -112,7 +112,7 @@ test('#85 悬浮推送卡片立即重启成功后强刷状态桥，且健康体�
 
 import { Readable } from 'node:stream'
 import { createRunUpdate } from '../lib/test/app/update-flow.js'
-import { createDeferredCoordinator } from '../lib/test/app/deferred-coordinator.js'
+import { createDeferredCoordinator, isTargetSatisfied, reconcileSnapshotAfterDrain } from '../lib/test/app/deferred-coordinator.js'
 import { mountRoutes } from '../lib/test/app/routes.js'
 import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 import { UpdaterState } from '../lib/test/domain/state.js'
@@ -488,6 +488,20 @@ test('#90 前端 api request 在 !res.ok 时优先透传 JSON error/message，�
 
     globalThis.fetch = async () => ({
       ok: false,
+      status: 400,
+      json: async () => ({ ok: false, error: '   ', message: '具体错误' }),
+    })
+    await assert.rejects(() => clientFetchStatus(), /具体错误/)
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ ok: false, error: '   ' }),
+    })
+    await assert.rejects(() => clientFetchStatus(), /HTTP 500/)
+
+    globalThis.fetch = async () => ({
+      ok: false,
       status: 502,
       json: async () => { throw new Error('invalid json') },
     })
@@ -672,6 +686,13 @@ test('#91 AlertBridge: patchStatus 后非 force refreshStatus 发出新请求，
   await p1
   assert.equal(bridge.getSnapshot().status.snoozeUntil, '2026-12-04T12:00:00.000Z')
 
+  const p3 = bridge.refreshStatus(() => {
+    calls += 1
+    return Promise.resolve(makeStatus())
+  })
+  assert.equal(calls, 2, 'p1 结束后不得清空 p2 的在途去重槽位')
+  assert.equal(p3, p2, '第 3 次非 force refreshStatus 必须复用在途 p2')
+
   resolveReq2(makeStatus({ snoozeUntil: '2026-12-04T13:00:00.000Z' }))
   await p2
   assert.equal(bridge.getSnapshot().status.snoozeUntil, '2026-12-04T13:00:00.000Z')
@@ -770,4 +791,177 @@ test('#91 启动卸载守卫、pendingTimer 延后挂载与悬浮卡重启失败
   const returnIdx = alertUiSrc.indexOf('return', notOkIdx)
   const failRefreshIdx = alertUiSrc.indexOf('alertBridge.refreshStatus(fetchStatus, { force: true })', notOkIdx)
   assert.ok(notOkIdx > 0 && failRefreshIdx > notOkIdx && failRefreshIdx < returnIdx, '悬浮卡重启返回 !res.ok 时应补强刷状态桥')
+})
+
+test('#94 排队装成 1.3.0 而旧快照目标为 1.2.0 时移除快照并早退成功，不触发反降级；非法 SemVer 回退精确等值', async () => {
+  // 纯函数与非法 SemVer 回退精确等值验证
+  assert.equal(isTargetSatisfied(null, '1.0.0'), true)
+  assert.equal(isTargetSatisfied('1.2.0', '1.3.0'), true)
+  assert.equal(isTargetSatisfied('1.2.0', '1.2.0'), true)
+  assert.equal(isTargetSatisfied('1.2.0', '1.1.0'), false)
+  assert.equal(isTargetSatisfied('custom-tag', 'custom-tag'), true)
+  assert.equal(isTargetSatisfied('custom-tag', 'other-tag'), false)
+  assert.equal(isTargetSatisfied('1.2.0', 'not-semver'), false)
+
+  // reconcileSnapshotAfterDrain 直接验证：更高版本移除、非法 SemVer 不等则保留并刷新 installed
+  const directState = new UpdaterState(DEFAULT_CONFIG)
+  directState.setSnapshot({
+    checkedAt: '2026-12-04T00:00:00.000Z',
+    total: 2,
+    items: [
+      { name: 'pkg-newer', source: 'npm', installed: '1.0.0', target: '1.2.0', held: false, heldUntil: null },
+      { name: 'pkg-custom', source: 'npm', installed: 'old-tag', target: 'target-tag', held: false, heldUntil: null },
+    ],
+  })
+  reconcileSnapshotAfterDrain(directState, 'pkg-newer', '1.3.0')
+  assert.deepEqual(directState.snapshot.items.map((i) => i.name), ['pkg-custom'], '已装 1.3.0 高于快照目标 1.2.0 时必须移除快照项')
+  reconcileSnapshotAfterDrain(directState, 'pkg-custom', 'other-tag')
+  assert.equal(directState.snapshot.items.length, 1, '非法 SemVer 不等时不得误删快照项')
+  assert.equal(directState.snapshot.items[0].installed, 'other-tag')
+  reconcileSnapshotAfterDrain(directState, 'pkg-custom', 'target-tag')
+  assert.deepEqual(directState.snapshot.items, [], '非法 SemVer 精确相等时应移除快照项')
+
+  // runUpdate 端到端排队守卫反降级验证
+  const state = new UpdaterState({ ...DEFAULT_CONFIG, preferDirect: true })
+  state.setSnapshot({
+    checkedAt: '2026-12-04T00:00:00.000Z',
+    total: 1,
+    items: [
+      { name: 'pkg-anti-downgrade', source: 'npm', installed: '1.0.0', target: '1.2.0', held: false, heldUntil: null },
+    ],
+  })
+  let drainItem = {
+    source: 'drain',
+    phase: 'pending',
+    packageName: 'pkg-anti-downgrade',
+    from: '1.0.0',
+    target: '1.3.0',
+    operationId: 'op-ad-1',
+    since: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    attempts: 0,
+  }
+  const historyEntries = []
+  let marketUpdateCalls = 0
+  let pnpmInstallCalls = 0
+
+  const runUpdate = createRunUpdate({
+    state,
+    market: {
+      update: async (item) => {
+        marketUpdateCalls += 1
+        return { name: item.name, from: item.installed, to: item.target, result: 'succeeded', finishedAt: new Date().toISOString() }
+      },
+      rollback: async () => ({ ok: false }),
+      operationState: async () => ({ state: 'succeeded', installedVersion: '1.3.0' }),
+      installedVersions: async () => ({ 'pkg-anti-downgrade': '1.3.0' }),
+    },
+    pnpm: {
+      install: async () => {
+        pnpmInstallCalls += 1
+        return { ok: true, detail: 'ok' }
+      },
+    },
+    profile: {
+      workspaceFile: () => null,
+      profileDirs: () => [],
+      readBundles: () => ['pkg-anti-downgrade'],
+      restoreBundles: () => false,
+      disablePlugin: async () => ({ ok: true }),
+      readDependency: () => '1.3.0',
+      hasPackage: () => true,
+      enablePlugin: async () => ({ ok: true }),
+    },
+    history: {
+      append: async (entry) => { historyEntries.unshift(entry); return historyEntries },
+    },
+    deferred: {
+      drain: async () => drainItem,
+      drop: async () => { drainItem = null },
+      register: async () => null,
+      restart: async () => null,
+    },
+    log: () => {},
+  })
+
+  const res = await runUpdate('pkg-anti-downgrade', 'manual')
+  assert.equal(res.ok, true)
+  assert.equal(res.result, 'succeeded')
+  assert.equal(res.to, '1.3.0')
+  assert.equal(drainItem, null)
+  assert.equal(pnpmInstallCalls, 0, '已装 1.3.0 满足旧目标 1.2.0，严禁调用 pnpm.install 反降级')
+  assert.equal(marketUpdateCalls, 0, '已装 1.3.0 满足旧目标 1.2.0，严禁调用 market.update 反降级')
+  assert.deepEqual(state.snapshot.items, [], '快照项应已移除')
+  assert.equal(historyEntries.length, 1)
+})
+
+test('#89 跨重启续做场景 C：detect 返回 error 且 installed === target 同时成立时，优先精确等值短路返回 ok: true', async () => {
+  const state = new UpdaterState(DEFAULT_CONFIG)
+  state.setSnapshot({
+    checkedAt: '2026-12-04T09:00:00.000Z',
+    total: 1,
+    items: [{ name: 'pkg-existing', source: 'npm', installed: '1.0.0', target: '1.1.0', held: false, heldUntil: null }],
+  })
+
+  const restartStore = memDeferredStore({
+    source: 'restart',
+    phase: 'relaunching',
+    packageName: 'pkg-target',
+    target: '2.0.0',
+    mode: 'manual',
+    bootBefore: 'boot-old',
+    since: '2026-12-04T00:00:00.000Z',
+    updatedAt: '2026-12-04T00:00:00.000Z',
+    attempts: 0,
+    items: [{ packageName: 'pkg-target', target: '2.0.0' }],
+  })
+
+  let runUpdateCalls = 0
+  let enableCalls = 0
+  const historyEntries = []
+  const coordinator = createDeferredCoordinator({
+    adapters: {
+      market: {
+        detect: async () => ({ checkedAt: '2026-12-04T10:00:00.000Z', total: 0, items: [], error: '网络波动' }),
+        waitReady: async () => true,
+        operationState: async () => null,
+        installedVersions: async () => ({ 'pkg-target': '2.0.0' }),
+      },
+      pnpm: { install: async () => ({ ok: true, detail: 'ok' }) },
+      profile: {
+        readDependency: () => null,
+        hasPackage: () => true,
+        enablePlugin: async () => ({ ok: true }),
+        hostActions: () => ({
+          currentBoot: async () => 'boot-new',
+          hasActiveSessions: async () => false,
+          stopHost: async () => {},
+          relaunchHost: async () => {},
+          enablePlugin: async () => { enableCalls += 1; return { ok: true } },
+        }),
+      },
+    },
+    history: {
+      entries: historyEntries,
+      append: async (e) => { historyEntries.unshift(e); return historyEntries },
+      claimRestartPending: () => null,
+    },
+    state,
+    stores: { pending: memDeferredStore(), restart: restartStore },
+    runUpdate: async () => {
+      runUpdateCalls += 1
+      return { ok: true }
+    },
+    bootStartedAt: () => '2026-12-04T10:00:00.000Z',
+    log: () => {},
+  })
+
+  await coordinator.advanceRestart(false)
+  assert.deepEqual(state.snapshot.items.map((i) => i.name), ['pkg-existing'], 'detect 报错时仍应保留既有快照')
+  assert.equal(runUpdateCalls, 0, 'installed === target 精确命中时应短路，不调用 runUpdate')
+  assert.equal(enableCalls, 1, '短路返回 ok: true 后应继续完成重新启用并收敛')
+  assert.equal(await restartStore.load(), null, '重启待办应已收敛清空')
+  assert.equal(historyEntries.length, 1)
+  assert.equal(historyEntries[0].result, 'succeeded')
+  assert.equal(historyEntries[0].to, '2.0.0')
 })
