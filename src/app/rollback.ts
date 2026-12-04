@@ -10,6 +10,10 @@ import type { DeferredQueue } from '../domain/deferred.ts'
 import type { HistoryEntry, HistoryRepository } from '../domain/history.ts'
 import { RESTART_NOTE } from '../domain/history.ts'
 import { shouldAutoRollback } from '../domain/rollback.ts'
+import { createWriteLock, type WriteLock } from './write-lock.ts'
+
+/** 手动回退撞锁时的友好提示。 */
+export const BUSY_ROLLBACK_MESSAGE = '当前正在执行更新或修复，请稍候再回退'
 
 export type { RollbackOption }
 
@@ -54,6 +58,10 @@ export interface RollbackDeps {
   history: Pick<HistoryRepository, 'entries' | 'markRolledBack' | 'append'>
   /** 延迟队列（可选）：直装回退成功时登记 manual 模式重启待办，挂出顶部一键重启卡片。 */
   deferred?: Pick<DeferredQueue, 'register'>
+  /** 可选跨控制器共享写锁；未注入时回退本地锁以兼容既有单测。 */
+  writeLock?: WriteLock
+  /** 手动回退成功后主动失效本机健康体检缓存（可选）。 */
+  invalidateHealth?: () => void
   /** 可选时钟注入（默认系统当前时间），便于按 7 天窗口稳定单测。 */
   now?: () => Date
 }
@@ -138,49 +146,57 @@ export async function maybeRollbackAfterUpdate(
  */
 export function createRollbackController(deps: RollbackDeps): RollbackController {
   const nowOf = deps.now ?? (() => new Date())
+  const lock = deps.writeLock ?? createWriteLock()
   return {
     options(name: string, now: Date = nowOf()): RollbackOption[] {
       return rollbackOptions(deps.history.entries, name, now)
     },
 
     async rollbackManual(name: string, version?: string): Promise<{ ok: boolean; message?: string }> {
-      const eligible = eligibleRollbackRecords(deps.history.entries, name, nowOf())
-      const latest = eligible[0]
-      const isLatest = version === undefined || version === '' || version === latest?.from
-      const targetRecord = isLatest ? latest : eligible.find(h => h.from === version)
-      if (targetRecord === undefined) {
-        return {
-          ok: false,
-          message: version === undefined || version === '' ? '没有可供回退的恢复点' : `没有可回退到 ${String(version)} 的成功记录`,
+      const release = lock.tryAcquire()
+      if (release === null) return { ok: false, message: BUSY_ROLLBACK_MESSAGE }
+      try {
+        const eligible = eligibleRollbackRecords(deps.history.entries, name, nowOf())
+        const latest = eligible[0]
+        const isLatest = version === undefined || version === '' || version === latest?.from
+        const targetRecord = isLatest ? latest : eligible.find(h => h.from === version)
+        if (targetRecord === undefined) {
+          return {
+            ok: false,
+            message: version === undefined || version === '' ? '没有可供回退的恢复点' : `没有可回退到 ${String(version)} 的成功记录`,
+          }
         }
-      }
 
-      const done = await executeRollbackChannel(deps, name, targetRecord.from, targetRecord.operationId)
-      if (!done.ok) return done
+        const done = await executeRollbackChannel(deps, name, targetRecord.from, targetRecord.operationId)
+        if (!done.ok) return done
 
-      const viaDirect = done.via === 'direct'
-      const to = targetRecord.from
-      const finishedAt = new Date().toISOString()
-      await deps.history.markRolledBack(targetRecord, to, finishedAt)
-      const entry: HistoryEntry = viaDirect
-        ? {
-            name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
-            note: `回退，${RESTART_NOTE}`,
-            trigger: 'manual', finishedAt, status: 'restart-required', needsRestart: true, installedVersion: to,
-          }
-        : {
-            name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
-            note: '回退',
-            trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
-          }
-      await deps.history.append(entry)
-      if (viaDirect && deps.deferred !== undefined) {
-        await deps.deferred.register({ name, target: to, source: 'restart', mode: 'manual' })
+        const viaDirect = done.via === 'direct'
+        const to = targetRecord.from
+        const finishedAt = new Date().toISOString()
+        await deps.history.markRolledBack(targetRecord, to, finishedAt)
+        const entry: HistoryEntry = viaDirect
+          ? {
+              name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
+              note: `回退，${RESTART_NOTE}`,
+              trigger: 'manual', finishedAt, status: 'restart-required', needsRestart: true, installedVersion: to,
+            }
+          : {
+              name, from: latest?.to ?? targetRecord.to, to, result: 'succeeded',
+              note: '回退',
+              trigger: 'manual', finishedAt, status: 'succeeded', installedVersion: to,
+            }
+        await deps.history.append(entry)
+        if (viaDirect && deps.deferred !== undefined) {
+          await deps.deferred.register({ name, target: to, source: 'restart', mode: 'manual' })
+        }
+        deps.invalidateHealth?.()
+        if (viaDirect) {
+          return { ok: true, message: to === '' ? `已回退，${RESTART_NOTE}` : `已回退到 ${to}，${RESTART_NOTE}` }
+        }
+        return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
+      } finally {
+        release()
       }
-      if (viaDirect) {
-        return { ok: true, message: to === '' ? `已回退，${RESTART_NOTE}` : `已回退到 ${to}，${RESTART_NOTE}` }
-      }
-      return { ok: true, message: to === '' ? '已回退' : `已回退到 ${to}` }
     },
 
     async maybeAutoRollback(input): Promise<RollbackOutcome | null> {

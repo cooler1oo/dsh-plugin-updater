@@ -9,7 +9,7 @@
  * 取第一个真实存在 `pnpm-workspace.yaml` 的目录。
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import { mergeExemption } from '../domain/exemption.ts'
 import type { MergeResult } from '../domain/exemption.ts'
@@ -106,6 +106,54 @@ export function readBundles(): string[] | null {
   }
 }
 
+/** 读出 profile package.json 的完整 dependencies 映射；读不到时返回 null。 */
+export function readDependencies(): Record<string, string> | null {
+  const path = profilePackageJson()
+  if (path === null) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { dependencies?: unknown }
+    const deps = parsed.dependencies
+    if (deps === null || typeof deps !== 'object' || Array.isArray(deps)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(deps as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim() !== '') out[k] = v
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** 允许的 npm 包名字符：防止路径穿越。 */
+export const SAFE_PACKAGE_NAME = /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i
+
+/** 校验目标包目录严格落在 profile/node_modules 安全边界内。 */
+export function safePackageDir(dir: string, name: string): string | null {
+  if (!SAFE_PACKAGE_NAME.test(name)) return null
+  const root = resolve(dir, 'node_modules')
+  const dest = resolve(root, name)
+  if (!dest.startsWith(root + sep)) return null
+  return dest
+}
+
+/** 读取 node_modules/<name>/package.json 中的实际版本号；目录残缺或无效时返回 null。 */
+export function readInstalledVersion(name: string): string | null {
+  const dir = profileDir()
+  if (dir === null) return null
+  const pkgDir = safePackageDir(dir, name.trim())
+  if (pkgDir === null) return null
+  const pkgPath = join(pkgDir, 'package.json')
+  if (!existsSync(pkgPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown }
+    if (typeof parsed.version !== 'string') return null
+    const trimmed = parsed.version.trim()
+    return trimmed === '' ? null : trimmed
+  } catch {
+    return null
+  }
+}
+
 /** 读出依赖表里某个包的版本写法；没有这一行时返回 null。 */
 export function readDependency(name: string): string | null {
   const path = profilePackageJson()
@@ -145,7 +193,9 @@ export function setDependency(name: string, version: string): boolean {
  */
 export function hasPackage(name: string): boolean {
   const dir = profileDir()
-  return dir !== null && existsSync(join(dir, 'node_modules', name, 'package.json'))
+  if (dir === null) return false
+  const pkgDir = safePackageDir(dir, name.trim())
+  return pkgDir !== null && existsSync(join(pkgDir, 'package.json'))
 }
 
 /**

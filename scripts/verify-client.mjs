@@ -14,9 +14,16 @@ globalThis.window = {
           return {
             useState: () => [null, () => {}],
             useEffect: () => {},
+            useLayoutEffect: () => {},
+            useRef: (v) => ({ current: v }),
             useCallback: (f) => f,
             useMemo: (f) => f(),
             createElement: (type, props, ...children) => ({ type, props, children }),
+          }
+        }
+        if (name === 'react-dom') {
+          return {
+            createPortal: (node, container) => ({ portal: true, node, container }),
           }
         }
         if (name === 'react/jsx-runtime') {

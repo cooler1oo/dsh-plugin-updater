@@ -3,6 +3,7 @@
  *
  * 只做显示层转换，存储格式不变；解析失败时原样返回，避免界面出现 Invalid Date。
  */
+import { formatIsoLocal } from '../shared/history-export.ts'
 
 /** 补两位。 */
 function pad(value: number): string {
@@ -14,11 +15,9 @@ export function policyBusyKey(name: string): string {
   return `__policy__:${name}`
 }
 
-/** 把 UTC ISO 转成本地 `YYYY-MM-DD HH:mm`。 */
+/** 把 UTC ISO 转成本地 `YYYY-MM-DD HH:mm`（复用共享层唯一实现）。 */
 export function formatLocalDateTime(iso: string): string {
-  const at = new Date(iso)
-  if (Number.isNaN(at.getTime())) return iso
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+  return formatIsoLocal(iso)
 }
 
 /** 本地日期键 `YYYY-MM-DD`，用来按天分组。 */

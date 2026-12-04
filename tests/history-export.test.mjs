@@ -181,7 +181,7 @@ test('buildHistoryMarkdown 在空列表或筛选无匹配时安全兜底', () =>
   assert.ok(md.includes('没有匹配的更新记录'))
 })
 
-import { downloadTextFile } from '../lib/test/client-format.js'
+import { downloadTextFile } from '../lib/test/client/format.js'
 
 test('downloadTextFile 在无 DOM 环境下安全空操作', () => {
   assert.doesNotThrow(() => {

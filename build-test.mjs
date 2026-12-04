@@ -46,13 +46,19 @@ await build({
 })
 
 await build({
-  entryPoints: ['src/client/format.ts'], outfile: 'lib/test/client-format.js', bundle: false, format: 'esm',
+  entryPoints: ['src/client/format.ts'], outfile: 'lib/test/client/format.js', bundle: false, format: 'esm',
   platform: 'node', target: ['node22'], logLevel: 'error',
   plugins: [rewriteTsExtensions],
 })
 
 await build({
   entryPoints: ['src/client/api.ts'], outfile: 'lib/test/client-api.js', bundle: false, format: 'esm',
+  platform: 'node', target: ['node22'], logLevel: 'error',
+  plugins: [rewriteTsExtensions],
+})
+
+await build({
+  entryPoints: ['src/client/alert-bridge.ts'], outfile: 'lib/test/client/alert-bridge.js', bundle: false, format: 'esm',
   platform: 'node', target: ['node22'], logLevel: 'error',
   plugins: [rewriteTsExtensions],
 })

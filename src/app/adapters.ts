@@ -26,7 +26,9 @@ import {
   hasPackage,
   profileDirs,
   readBundles,
+  readDependencies,
   readDependency,
+  readInstalledVersion,
   restoreBundles,
   workspaceFile,
 } from '../infra/profile-file.ts'
@@ -66,6 +68,10 @@ export interface ProfileAdapter {
   profileDirs(): string[]
   /** 读出 `dsh.profile.bundles`。 */
   readBundles(): string[] | null
+  /** 读出完整的 dependencies 依赖表。 */
+  readDependencies(): Record<string, string> | null
+  /** 读取 node_modules 中某包的实际版本号；残缺时返回 null。 */
+  readInstalledVersion(name: string): string | null
   /** 读依赖表里某个包的版本写法。 */
   readDependency(name: string): string | null
   /** node_modules 里是否真有这个包。 */
@@ -133,7 +139,9 @@ function createProfileAdapter(): ProfileAdapter {
     workspaceFile,
     profileDirs,
     readBundles,
+    readDependencies,
     readDependency,
+    readInstalledVersion,
     hasPackage,
     restoreBundles,
     enablePlugin: (name) => setPluginEnabled(name, true),
@@ -147,12 +155,18 @@ function createHistoryAdapter(): HistoryRepository {
   return createHistoryRepository(createHistoryStore())
 }
 
+/** 生产适配器构造选项。 */
+export interface CreateAdaptersOptions {
+  /** 可选注入外部已有历史仓库实例，避免入口装配构造后再丢弃临时实例。 */
+  history?: HistoryAdapter
+}
+
 /** 构造生产环境使用的四类适配器。 */
-export function createAdapters(): Adapters {
+export function createAdapters(options?: CreateAdaptersOptions): Adapters {
   return {
     market: createMarketAdapter(),
     pnpm: createPnpmAdapter(),
     profile: createProfileAdapter(),
-    history: createHistoryAdapter(),
+    history: options?.history ?? createHistoryAdapter(),
   }
 }

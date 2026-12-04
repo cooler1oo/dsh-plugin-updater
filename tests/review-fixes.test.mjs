@@ -10,12 +10,12 @@ import { resume, createMemoryStore } from '../lib/test/domain/restart-machine.js
 import { buildRelaunchCommand } from '../lib/test/infra/host-actions.js'
 import { mergeExemption } from '../lib/test/domain/exemption.js'
 import { updateOne } from '../lib/test/app/updater.js'
-import { safePackageDir } from '../lib/test/infra/pnpm-update.js'
+import { safePackageDir } from '../lib/test/infra/profile-file.js'
 import { createRunUpdate } from '../lib/test/app/update-flow.js'
 import { UpdaterState } from '../lib/test/domain/state.js'
 import { DEFAULT_CONFIG } from '../lib/test/shared/config.js'
 import { mountRoutes } from '../lib/test/app/routes.js'
-import { formatLocalDateTime, formatLogLine, dayLabel } from '../lib/test/client-format.js'
+import { formatLocalDateTime, formatLogLine, dayLabel } from '../lib/test/client/format.js'
 
 test('#01: stopping 阶段在 bootId 变化后允许推进到 updating 并完成收敛', async () => {
   assert.equal(canTransition('stopping', 'updating'), true)

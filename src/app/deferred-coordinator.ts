@@ -5,6 +5,7 @@
  * 防重入控制与触发点收拢到这一处，对外只暴露窄接口。
  * 不依赖 update-flow：跨重启续做通过构造参数中的窄回调注入，构造即可用。
  */
+import { findUnresolvedFailures } from '../shared/alerts.ts'
 import type {
   DeferredState,
   HistoryEntry,
@@ -73,7 +74,44 @@ export type DeferredRunUpdate = (
 ) => Promise<{ ok: boolean; message?: string }>
 
 /** 排队收尾时能拿到的判定：成功或失败，调用方已排除继续与等待。 */
-type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
+export type SettledVerdict = Extract<Verdict, { kind: 'succeeded' | 'failed' }>
+
+/** 单条市场排队结算所需的窄依赖。 */
+export interface SettleDrainItemDeps {
+  adapters: {
+    profile: RepairProfilePort
+    pnpm: RepairPnpmPort
+  }
+  history: SettleHistoryPort
+  clear: () => Promise<void>
+  onSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
+  log: (message: string) => void
+  /** 可选调用来源标签（例如「守卫」），用于日志区分。 */
+  label?: string
+}
+
+/**
+ * 市场排队（drain）单条结算的单一权威入口：
+ * 失败补装 → 写入更新记录 → 清理排队待办 → 成功时触发收口回调 → 写日志。
+ * 供后台定时收尾与单插件更新编排的排队守卫共同调用，避免双写漂移。
+ */
+export async function settleDrainItem(
+  deps: SettleDrainItemDeps,
+  pending: Pick<DeferredState, 'packageName' | 'target' | 'from'>,
+  decision: SettledVerdict,
+  trigger: Trigger = 'auto',
+): Promise<void> {
+  if (decision.kind === 'failed') {
+    await repairRemoved(deps.adapters, pending.packageName, pending.from ?? '', deps.log)
+  }
+  await settleDeferred(deps.history, pending, decision, trigger)
+  await deps.clear()
+  if (decision.kind === 'succeeded' && deps.onSucceeded !== undefined) {
+    await deps.onSucceeded(pending.packageName, decision.to)
+  }
+  const suffix = deps.label === undefined ? '' : `（${deps.label}）`
+  deps.log(`排队更新收尾${suffix} ${pending.packageName}：${decision.kind}`)
+}
 
 /**
  * 排队收尾：把一次延迟更新的判定写成历史。
@@ -148,6 +186,8 @@ export interface DeferredCoordinatorDeps {
   runUpdate: DeferredRunUpdate
   /** 跨重启或市场排队收尾成功后的窄回调（默认无操作以兼容旧测试）。 */
   onUpdateSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
+  /** 当前是否处于持久化临时勿扰期（阻断 settleDrain 与 pending 阶段自动重启，绝不阻断跨重启收尾）。 */
+  isSnoozed?: () => boolean
   bootStartedAt: () => string
   log: (message: string) => void
   onError?: (where: string, error: unknown) => void
@@ -157,7 +197,7 @@ export interface DeferredCoordinatorDeps {
 export interface DeferredCoordinator {
   /** 供更新编排登记与读取待办的统一队列接口。 */
   readonly queue: DeferredQueue
-  /** 收尾 drain 排队项（内置防重入）；返回是否确实落地结算了一条待办。 */
+  /** 收尾 drain 排队项（内置防重入与勿扰门控）；返回是否确实落地结算了一条待办。 */
   settleDrain(): Promise<boolean>
   /** 推进跨重启链路（内置防重入与孤儿记录认领）；区分停宿主前与重开后收尾。 */
   advanceRestart(waitForReady?: boolean): Promise<void>
@@ -218,6 +258,23 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (!inSnapshot()) {
         const installed = (await adapters.market.installedVersions())?.[name] ?? null
         if (installed !== null && installed === target) {
+          const alreadySucceeded = history.entries.some(
+            (entry) => entry.name === name && entry.to === target && entry.result === 'succeeded',
+          )
+          const hasUnresolvedFailure = findUnresolvedFailures(history.entries).some(
+            (entry) => entry.name === name,
+          )
+          if (!alreadySucceeded || hasUnresolvedFailure) {
+            await history.append(toHistoryEntry({
+              name,
+              from: '',
+              to: target,
+              result: 'succeeded',
+              status: 'succeeded',
+              finishedAt: new Date().toISOString(),
+              note: '重启后已由市场装好',
+            }, 'restart-resume'))
+          }
           return { ok: true, message: '重启后已由市场装好' }
         }
       }
@@ -240,21 +297,24 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
 
   const settleDrain = async (): Promise<boolean> => {
     if (settling) return false
+    if (deps.isSnoozed?.() === true) return false
     settling = true
     try {
       const pending = await stores.pending.load()
       if (pending === null) return false
       const decision = await drainDecision(adapters.market, pending)
       if (decision.kind === 'wait' || decision.kind === 'continue') return false
-      if (decision.kind === 'failed') {
-        await repairRemoved(adapters, pending.packageName, pending.from ?? '', log)
-      }
-      await settleDeferred(history, pending, decision)
-      await stores.pending.clear()
-      if (decision.kind === 'succeeded') {
-        await notifySucceeded(pending.packageName, decision.to)
-      }
-      log(`排队更新收尾 ${pending.packageName}：${decision.kind}`)
+      await settleDrainItem(
+        {
+          adapters,
+          history,
+          clear: () => stores.pending.clear(),
+          onSucceeded: notifySucceeded,
+          log,
+        },
+        pending,
+        decision,
+      )
       return true
     } catch (error) {
       reportError('settleDrain', error)
@@ -271,7 +331,7 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
       if (waitForReady) await adapters.market.waitReady()
       let saved = await stores.restart.load()
       if (saved === null) {
-        if (!state.config.allowRestart) return
+        if (!state.config.allowRestart || deps.isSnoozed?.() === true) return
         await claimOrphan()
         saved = await stores.restart.load()
         if (saved === null) return
@@ -284,6 +344,10 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         if (restartModeOf(saved) === 'manual') return
         if (!state.config.allowRestart) {
           log(`重启后更新待办（${formatRestartItems(saved)}）：配置禁止自动重启，等你手动重启`)
+          return
+        }
+        if (deps.isSnoozed?.() === true) {
+          log(`重启后更新待办（${formatRestartItems(saved)}）：当前处于临时勿扰期，暂停自动重启`)
           return
         }
       }
@@ -311,6 +375,11 @@ export function createDeferredCoordinator(deps: DeferredCoordinatorDeps): Deferr
         await stores.restart.save(saved)
       }
       const settled = await resume(stores.restart, buildActions(), { ignoreActiveSessions: true })
+      if (settled === null || settled.phase === 'converged') {
+        for (const item of restartItemsOf(saved)) {
+          await notifySucceeded(item.packageName, item.target)
+        }
+      }
       logSettled(saved, settled)
       return settled
     } finally {

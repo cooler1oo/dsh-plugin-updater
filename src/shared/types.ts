@@ -1,7 +1,9 @@
 /**
  * 插件更新台前后端唯一共享契约类型定义（零外部依赖）。
  */
-export type { UpdaterConfig } from './config.ts'
+import type { UpdaterConfig } from './config.ts'
+
+export type { UpdaterConfig }
 
 /** 单个插件的更新状态。 */
 export interface UpdateItem {
@@ -240,4 +242,73 @@ export interface RestartView {
   mode: RestartMode
   items: RestartItem[]
   failureMessage?: string
+}
+
+/** 单个插件的更新策略。 */
+export interface PluginPolicy {
+  /** 仅手动更新：后台自动巡查与手动「全部更新」均跳过，单条手动更新仍可执行。 */
+  manualOnly?: boolean
+  /** 跳过指定版本号：仅跳过该版本，出现更高版本或手动安装后自动失效。 */
+  skipVersion?: string
+  /** 已放行的跨大版本目标主版本号（正整数，安装成功或已升级至该主版本后自动清理）。 */
+  approvedMajorVersion?: number
+  /** 已忽略低稳定性建议的异常时间戳（合法 ISO 8601 字符串；后续再出现更新的异常时重新提示）。 */
+  stabilityDismissedAt?: string
+}
+
+/** 全部带有持久化策略字段的插件映射（按插件名索引；无任何策略字段不保留空项）。 */
+export type PluginPolicies = Record<string, PluginPolicy>
+
+/** 本机健康体检异常类型。 */
+export type HealthIssueKind = 'missing-bundle' | 'broken-package' | 'version-mismatch'
+
+/** 单条本机健康异常。 */
+export interface HealthIssue {
+  kind: HealthIssueKind
+  name: string
+  /** profile package.json 中声明的版本或范围（如 `^1.2.0`）。 */
+  declared?: string
+  /** node_modules 中实际读取到的版本号；包目录残缺时为 null。 */
+  installed?: string | null
+  /** 面向用户的中文异常描述。 */
+  message: string
+  /** 是否支持通过一键修复自动处理。 */
+  fixable: boolean
+  /** 一键修复将采取的动作说明。 */
+  fixHint: string
+}
+
+/** 一次本机健康体检的完整报告。 */
+export interface HealthReport {
+  /** 体检完成时间（ISO 字符串）。 */
+  checkedAt: string
+  /** 是否健康（无异常且无读取错误）。 */
+  ok: boolean
+  /** 扫描的插件总数。 */
+  scannedCount: number
+  /** 发现的异常明细。 */
+  issues: HealthIssue[]
+  /** 无法读取 profile 时的错误信息。 */
+  error?: string
+}
+
+/** GET /status 前后端共享响应契约。 */
+export interface StatusResponse {
+  snapshot: Snapshot
+  config: UpdaterConfig
+  history: HistoryEntry[]
+  /** 按插件维度的更新策略映射。 */
+  policies?: PluginPolicies
+  /** 已排进市场队列、还没落地的更新；没有时为 null。 */
+  pending?: PendingView | null
+  /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
+  restart?: RestartView | null
+  /** 本机健康体检摘要（短 TTL 缓存）。 */
+  health?: HealthReport
+  /** 当前有效临时勿扰截止时间；未开启或已过期为 null。 */
+  snoozeUntil?: string | null
+  /** 整秒归一化的宿主启动时间（ISO 字符串）。 */
+  bootStartedAt?: string
+  /** 构建标记（用于区分热重载后的代码版本）。 */
+  build?: string
 }

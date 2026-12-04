@@ -16,10 +16,12 @@ import type { Snapshot, UpdateItem, UpdateOptions, UpdateResult } from '../share
 import { formatRestartItems, isPostRestartPhase, restartModeOf } from '../domain/deferred.ts'
 import type { HistoryRepository } from '../domain/history.ts'
 import type { PolicyRepository } from '../domain/policy.ts'
+import type { SnoozeRepository } from '../domain/snooze.ts'
 import type { UpdaterState } from '../domain/state.ts'
 import { logError, logInfo } from '../infra/log.ts'
 import type { DeferredCoordinator } from './deferred-coordinator.ts'
 import type { RunOutcome, RunUpdate } from './update-flow.ts'
+import { createWriteLock, type WriteLock } from './write-lock.ts'
 
 export type { UpdateOptions, UpdateResult }
 
@@ -44,11 +46,17 @@ export interface UpdateSchedulerDeps {
     PolicyRepository,
     'reconcileSnapshot' | 'onUpdateSucceeded' | 'isBlockedForBatch' | 'isMajorBlocked' | 'approveMajor'
   >
+  /** 持久化临时勿扰仓库（可选；勿扰期间暂停自动更新、settleDrain 与 pending 自动重启）。 */
+  snooze?: Pick<SnoozeRepository, 'isActive'>
   coordinator: Pick<
     DeferredCoordinator,
     'settleDrain' | 'advanceRestart' | 'forceRestart' | 'dismissRestart' | 'restartPending'
   >
   runUpdate: RunUpdate
+  /** 可选跨控制器共享写锁；未注入时回退本地锁以兼容既有单测。 */
+  writeLock?: WriteLock
+  /** 更新成功后主动失效本机健康体检缓存（可选）。 */
+  invalidateHealth?: () => void
   bootStartedAt: () => string
   now?: () => number
   cooldownMs?: number
@@ -70,6 +78,10 @@ export interface UpdateScheduler {
   restartNow(): Promise<{ ok: boolean; message?: string }>
   /** 忽略当前重启待办。 */
   dismissRestart(): Promise<{ ok: boolean; message?: string }>
+  /** 持共享写锁执行启动跨重启恢复（撞锁安全跳过，避免与非重入写锁死锁）。 */
+  resumeRestartOnBoot(waitForReady?: boolean): Promise<void>
+  /** 持共享写锁执行定时排队收尾（撞锁安全跳过，避免并发改写本机清单）。 */
+  settleDrain(): Promise<boolean>
   /** 按保留期每日清理一次超期历史。 */
   pruneIfDue(): Promise<void>
   /** 把早于本次进程启动的「重启后生效」记录改口为「已生效」。 */
@@ -80,14 +92,14 @@ export interface UpdateScheduler {
  * 构造更新调度深模块。
  */
 export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateScheduler {
-  const { state, market, history, policies, coordinator, runUpdate, bootStartedAt } = deps
+  const { state, market, history, policies, snooze, coordinator, runUpdate, bootStartedAt } = deps
   const now = deps.now ?? Date.now
   const cooldownMs = deps.cooldownMs ?? AUTO_RETRY_COOLDOWN_MS
   const log = deps.log ?? logInfo
   const onError = deps.onError ?? logError
 
-  /** 串行互斥锁：同一时刻只允许一个更新执行器运行。 */
-  let running = false
+  /** 串行互斥锁（优先复用跨控制器共享写锁，未注入时回退本地锁）。 */
+  const lock = deps.writeLock ?? createWriteLock()
   /** 避免每次巡查重复刷同一条「配置禁止自动重启」日志。 */
   let restartWaitNotice: string | null = null
 
@@ -98,10 +110,11 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
     policies !== undefined ? policies.isMajorBlocked(item) : isMajorGuardBlocked(item, undefined)
 
   const settlePolicyAfterUpdate = async (name: string, result: RunOutcome): Promise<void> => {
-    if (policies === undefined) return
-    if (result.result === 'succeeded') {
+    if (result.result !== 'succeeded') return
+    if (policies !== undefined) {
       await policies.onUpdateSucceeded(name, result.installedVersion ?? result.to)
     }
+    deps.invalidateHealth?.()
   }
 
   const pruneIfDue = async (): Promise<void> => {
@@ -136,6 +149,7 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
       }
       return
     }
+    if (snooze?.isActive(now()) === true) return
     if (!inActiveWindow(state.config.activeWindow, new Date(now()))) return
 
     // 还有未冷却且未被策略/大版本护栏拦截的可更新插件时暂不重启，等下一批装完再统一收口。
@@ -162,7 +176,7 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
   }
 
   const update = async (name: string, opts?: UpdateOptions): Promise<UpdateResult> => {
-    if (running) return { ok: false, message: BUSY_UPDATE_MESSAGE }
+    if (lock.busy) return { ok: false, message: BUSY_UPDATE_MESSAGE }
     const item = state.snapshot.items.find((entry) => entry.name === name)
     const needsMajorApproval = item !== undefined && isMajorBlocked(item)
     if (needsMajorApproval && opts?.confirmMajor !== true) {
@@ -173,7 +187,8 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
       }
     }
 
-    running = true
+    const release = lock.tryAcquire()
+    if (release === null) return { ok: false, message: BUSY_UPDATE_MESSAGE }
     try {
       if (needsMajorApproval && opts?.confirmMajor === true) {
         const targetMajor = majorVersionOf(item.target)
@@ -185,16 +200,16 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
       await settlePolicyAfterUpdate(name, result)
       return result
     } finally {
-      running = false
+      release()
     }
   }
 
   const updateAll = async (): Promise<{ ok: boolean; done: number; message?: string }> => {
-    if (running) return { ok: false, done: 0, message: BUSY_UPDATE_MESSAGE }
+    const release = lock.tryAcquire()
+    if (release === null) return { ok: false, done: 0, message: BUSY_UPDATE_MESSAGE }
     const items = [...state.snapshot.items]
     let done = 0
     let halted: string | undefined
-    running = true
     try {
       for (const item of items) {
         if (isBlocked(item)) continue
@@ -207,14 +222,14 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
         }
       }
     } finally {
-      running = false
+      release()
     }
     return halted === undefined ? { ok: true, done } : { ok: done > 0, done, message: halted }
   }
 
   const tick = async (): Promise<void> => {
-    if (running) return
-    running = true
+    const release = lock.tryAcquire()
+    if (release === null) return
     try {
       await pruneIfDue()
       await markEffectiveNow()
@@ -225,6 +240,7 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
         await coordinator.advanceRestart(false)
       }
 
+      if (snooze?.isActive(now()) === true) return
       if (!inActiveWindow(state.config.activeWindow, new Date(now()))) return
 
       await coordinator.settleDrain()
@@ -259,32 +275,57 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
     } catch (error) {
       onError('tick', error)
     } finally {
-      running = false
+      release()
     }
   }
 
   const restartNow = async (): Promise<{ ok: boolean; message?: string }> => {
-    if (running) return { ok: false, message: BUSY_UPDATE_MESSAGE }
-    const pending = await coordinator.restartPending()
-    if (pending === null) return { ok: false, message: '当前没有待重启的更新' }
-    const settled = await coordinator.forceRestart()
-    if (settled === null) return { ok: false, message: '当前没有待重启的更新' }
-    if (settled.phase === 'failed') {
-      return { ok: false, message: settled.failure?.message ?? '重启失败' }
+    const release = lock.tryAcquire()
+    if (release === null) return { ok: false, message: BUSY_UPDATE_MESSAGE }
+    try {
+      const pending = await coordinator.restartPending()
+      if (pending === null) return { ok: false, message: '当前没有待重启的更新' }
+      const settled = await coordinator.forceRestart()
+      if (settled === null) return { ok: false, message: '当前没有待重启的更新' }
+      if (settled.phase === 'failed') {
+        return { ok: false, message: settled.failure?.message ?? '重启失败' }
+      }
+      return { ok: true, message: '正在重启 DSH 加载新版本…' }
+    } finally {
+      release()
     }
-    return { ok: true, message: '正在重启 DSH 加载新版本…' }
   }
 
   const dismissRestart = async (): Promise<{ ok: boolean; message?: string }> => {
-    if (running) return { ok: false, message: BUSY_UPDATE_MESSAGE }
-    running = true
+    const release = lock.tryAcquire()
+    if (release === null) return { ok: false, message: BUSY_UPDATE_MESSAGE }
     try {
       const removed = await coordinator.dismissRestart()
       return removed
         ? { ok: true, message: '已忽略重启待办' }
         : { ok: false, message: '当前没有待重启的更新' }
     } finally {
-      running = false
+      release()
+    }
+  }
+
+  const resumeRestartOnBoot = async (waitForReady = false): Promise<void> => {
+    const release = lock.tryAcquire()
+    if (release === null) return
+    try {
+      await coordinator.advanceRestart(waitForReady)
+    } finally {
+      release()
+    }
+  }
+
+  const settleDrain = async (): Promise<boolean> => {
+    const release = lock.tryAcquire()
+    if (release === null) return false
+    try {
+      return await coordinator.settleDrain()
+    } finally {
+      release()
     }
   }
 
@@ -295,6 +336,8 @@ export function createUpdateScheduler(deps: UpdateSchedulerDeps): UpdateSchedule
     refresh,
     restartNow,
     dismissRestart,
+    resumeRestartOnBoot,
+    settleDrain,
     pruneIfDue,
     markEffectiveNow,
   }

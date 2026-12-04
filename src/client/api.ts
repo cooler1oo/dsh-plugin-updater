@@ -1,29 +1,17 @@
 /** 前端访问 host 的 HTTP 封装。 */
+import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import type { PluginPolicies, PolicyPatch } from '../shared/policy.ts'
 import type {
   ChangelogResult,
-  HistoryEntry,
-  PendingView,
-  RestartView,
   RollbackOption,
   Snapshot,
+  StatusResponse,
   UpdateOptions,
   UpdateResult,
   UpdaterConfig,
 } from '../shared/types.ts'
 
-/** 状态响应体。 */
-export interface StatusResponse {
-  snapshot: Snapshot
-  config: UpdaterConfig
-  history: HistoryEntry[]
-  /** 按插件维度的更新策略映射。 */
-  policies?: PluginPolicies
-  /** 已排进市场队列、还没落地的更新；没有时为 null。 */
-  pending?: PendingView | null
-  /** 必须重启 DSH 才能继续或生效的更新；没有时为 null。 */
-  restart?: RestartView | null
-}
+export type { StatusResponse }
 
 /** 请求 JSON。 */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -110,5 +98,30 @@ export async function updatePolicy(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name, ...patch }),
+  })
+}
+
+/** 触发只读本机健康体检（默认强刷）。 */
+export async function fetchHealth(force = true): Promise<HealthReport> {
+  return await request<HealthReport>(force ? 'health?force=1' : 'health?force=0')
+}
+
+/** 二次确认后执行本机健康一键修复。 */
+export async function repairHealth(): Promise<HealthRepairResult> {
+  return await request<HealthRepairResult>('health-repair', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  })
+}
+
+/** 开启临时勿扰 2 小时或手动解除勿扰。 */
+export async function setSnooze(
+  action: 'enable' | 'clear',
+): Promise<{ ok: boolean; snoozeUntil: string | null; message?: string }> {
+  return await request('snooze', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action }),
   })
 }

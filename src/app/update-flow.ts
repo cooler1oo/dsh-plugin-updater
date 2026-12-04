@@ -13,7 +13,7 @@ import { logInfo } from '../infra/log.ts'
 import type { ConfigFile } from '../infra/profile-file.ts'
 import { applyExemption } from '../infra/profile-file.ts'
 import type { DrainMarketPort, SettleHistoryPort } from './deferred-coordinator.ts'
-import { drainDecision, settleDeferred } from './deferred-coordinator.ts'
+import { drainDecision, settleDrainItem } from './deferred-coordinator.ts'
 import type { RepairPnpmPort, RepairProfilePort } from './repair.ts'
 import { repairRemoved } from './repair.ts'
 import type { RollbackController } from './rollback.ts'
@@ -63,6 +63,8 @@ export interface UpdateFlowDeps {
   deferred: DeferredQueue
   /** 统一回退控制器（可选，未注入时内部按当前窄端口构造）。 */
   rollback?: Pick<RollbackController, 'maybeAutoRollback'>
+  /** 排队守卫结算为成功后的窄回调（用于清理策略与失效本机健康缓存）。 */
+  onUpdateSucceeded?: (name: string, installedVersion?: string | null) => Promise<unknown> | void
   /** 日志出口；测试里换成 no-op。 */
   log?: (message: string) => void
 }
@@ -127,12 +129,27 @@ export function createRunUpdate(deps: UpdateFlowDeps): RunUpdate {
         }
         return { ...toHistoryEntry(outcome, trigger, Date.now() - startedAt), ok: false, halted: true, message }
       }
-      // 判定已经落地：守卫直接 drop 会让这条更新永久没有记录（收尾要等下一轮巡查），
-      // 所以按 index 收尾同样的语义先补记忆与失败补装，再放行本轮。
-      if (decision.kind === 'failed') await repairRemoved({ profile, pnpm }, queued.packageName, queued.from ?? '', log)
-      await settleDeferred(history, queued, decision)
-      await deferred.drop()
-      log(`排队更新收尾（守卫）：${queued.packageName} ${decision.kind}`)
+      // 判定已经落地：复用延迟协调器的单一权威结算入口（补装、写历史、清待办、成功收口回调），再放行本轮。
+      await settleDrainItem(
+        {
+          adapters: { profile, pnpm },
+          history,
+          clear: () => deferred.drop(),
+          onSucceeded: deps.onUpdateSucceeded === undefined
+            ? undefined
+            : async (pkgName, version) => {
+                try {
+                  await deps.onUpdateSucceeded?.(pkgName, version)
+                } catch (error) {
+                  log(`排队收尾回调失败 ${pkgName}：${error instanceof Error ? error.message : String(error)}`)
+                }
+              },
+          log,
+          label: '守卫',
+        },
+        queued,
+        decision,
+      )
     }
 
     // 暂缓版本必须先写进 profile 的 minimumReleaseAgeExclude，否则市场一定会

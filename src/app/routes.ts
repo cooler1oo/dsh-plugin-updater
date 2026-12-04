@@ -4,12 +4,15 @@
  * 只接受同源回环请求：前端页面同源 fetch，外部页面拿不到数据。
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { normalizeBootStartedAt } from '../shared/alerts.ts'
+import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import { isValidIsoTimestamp, type PluginPolicies, type PolicyPatch } from '../shared/policy.ts'
 import type {
   ChangelogResult,
   HistoryEntry,
   RollbackOption,
   Snapshot,
+  StatusResponse,
   UpdateOptions,
   UpdateResult,
 } from '../shared/types.ts'
@@ -86,6 +89,14 @@ export interface RouteDeps {
   restartNow?: () => Promise<{ ok: boolean; message?: string }>
   /** 忽略当前待重启或失败的重启待办；可选以兼容旧调用方。 */
   dismissRestart?: () => Promise<{ ok: boolean; message?: string }>
+  /** 读取本机健康体检报告（force=false 走短 TTL 缓存，force=true 强制重扫）。 */
+  health?: (options?: { force?: boolean }) => Promise<HealthReport> | HealthReport
+  /** 执行本机健康一键修复（内置并发互斥锁）。 */
+  repairHealth?: () => Promise<HealthRepairResult>
+  /** 读取当前有效临时勿扰截止时间（未开启或已过期返回 null）。 */
+  snoozeUntil?: () => string | null
+  /** 开启 2 小时临时勿扰或手动解除勿扰，返回最新截止时间（null 表示已解除）。 */
+  setSnooze?: (action: 'enable' | 'clear') => Promise<string | null> | string | null
 }
 
 /** 判断请求是否来自同源回环。 */
@@ -225,13 +236,16 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
     }))
   }
 
-  get('status', async () => ({
+  get('status', async (): Promise<StatusResponse> => ({
     snapshot: state.snapshot,
     config: state.config,
     history: markEffective(await deps.history(), deps.bootStartedAt),
     policies: deps.policies !== undefined ? deps.policies() : {},
     pending: pendingView(await deps.stores.pending.load()),
     restart: restartView(await deps.stores.restart.load()),
+    ...(deps.health !== undefined ? { health: await deps.health({ force: false }) } : {}),
+    snoozeUntil: deps.snoozeUntil !== undefined ? deps.snoozeUntil() : null,
+    ...(deps.bootStartedAt !== undefined ? { bootStartedAt: normalizeBootStartedAt(deps.bootStartedAt) } : {}),
     build: BUILD_STAMP,
   }))
   post('refresh', async () => ({ snapshot: await deps.refresh() }))
@@ -283,6 +297,44 @@ export function mountRoutes(rawCtx: unknown, state: UpdaterState, deps: RouteDep
   post('restart-dismiss', async () => {
     if (deps.dismissRestart === undefined) return { ok: false, message: '当前环境不支持忽略重启待办' }
     return await deps.dismissRestart()
+  })
+  get('health', async query => {
+    if (deps.health === undefined) {
+      return { checkedAt: new Date().toISOString(), ok: false, scannedCount: 0, issues: [], error: '当前环境不支持本机健康体检' }
+    }
+    const force = query.get('force') !== '0'
+    return await deps.health({ force })
+  })
+  post('health-repair', async body => {
+    if (body.confirm !== true) {
+      throw new HttpError(400, '执行一键修复前需要二次确认（confirm: true）')
+    }
+    if (deps.repairHealth === undefined) {
+      return {
+        ok: false,
+        repaired: 0,
+        failed: 0,
+        message: '当前环境不支持一键修复',
+        items: [],
+        report: { checkedAt: new Date().toISOString(), ok: false, scannedCount: 0, issues: [] },
+      }
+    }
+    return await deps.repairHealth()
+  })
+  post('snooze', async body => {
+    const action = body.action
+    if (action !== 'enable' && action !== 'clear') {
+      throw new HttpError(400, "action 必须为 'enable' 或 'clear'")
+    }
+    if (deps.setSnooze === undefined) {
+      return { ok: false, snoozeUntil: null, message: '当前环境不支持临时勿扰' }
+    }
+    const snoozeUntil = await deps.setSnooze(action)
+    return {
+      ok: true,
+      snoozeUntil,
+      message: action === 'enable' ? '已开启临时勿扰 2 小时' : '已解除临时勿扰',
+    }
   })
 
   return () => { for (const dispose of disposers) dispose() }
