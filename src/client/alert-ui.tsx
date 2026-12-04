@@ -56,6 +56,9 @@ export function FloatingAlertCard({ summary }: { summary: AlertSummary }): JSX.E
           return
         }
         alertBridge.dismissToast()
+        void alertBridge.refreshStatus(fetchStatus, { force: true }).catch(() => {
+          /* 重启中连接断开时静默等待下次轮询 */
+        })
       } catch (cause) {
         setRestartError(cause instanceof Error ? cause.message : String(cause))
       } finally {

@@ -51,9 +51,9 @@ export function UpdaterPanel(): JSX.Element {
   const currentSnooze = activeSnoozeUntil(status?.snoozeUntil)
   const alertSummary = bridge.summary
 
-  const load = useCallback(async (preserveError = false): Promise<void> => {
+  const load = useCallback(async (preserveError = false, force = false): Promise<void> => {
     try {
-      await alertBridge.refreshStatus(fetchStatus)
+      await alertBridge.refreshStatus(fetchStatus, force ? { force: true } : undefined)
       if (!preserveError) setError(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -64,7 +64,7 @@ export function UpdaterPanel(): JSX.Element {
     if (alertBridge.getSnapshot().status !== null) {
       alertBridge.patchStatus(patch)
     } else {
-      await load(true)
+      await load(true, true)
     }
   }, [load])
 
@@ -124,30 +124,30 @@ export function UpdaterPanel(): JSX.Element {
 
   const onUpdate = (name: string, opts?: UpdateOptions): Promise<void> => runAction(name, async () => {
     const res = await updatePlugin(name, opts)
-    if (!res.ok) { setError(res.message ?? '更新失败'); await load(true); return }
+    if (!res.ok) { setError(res.message ?? '更新失败'); await load(true, true); return }
     if (res.message !== undefined && res.message !== '') showNotice(res.message)
-    await load(false)
+    await load(false, true)
   })
 
   const onUpdateAll = (): Promise<void> => runAction('__all__', async () => {
     const res = await updateAll()
-    if (!res.ok) { setError(res.message ?? '更新失败'); await load(true); return }
+    if (!res.ok) { setError(res.message ?? '更新失败'); await load(true, true); return }
     showNotice(`已完成 ${res.done} 个插件更新`)
-    await load(false)
+    await load(false, true)
   })
 
   const onRestartNow = (): Promise<void> => runAction('__restart__', async () => {
     const res = await restartHost()
-    if (!res.ok) { setError(res.message ?? '重启失败'); await load(true); return }
+    if (!res.ok) { setError(res.message ?? '重启失败'); await load(true, true); return }
     showNotice(res.message ?? '正在重启 DSH 加载新版本…')
-    await load(false)
+    await load(false, true)
   })
 
   const onDismissRestart = (): Promise<void> => runAction('__restart__', async () => {
     const res = await dismissRestart()
-    if (!res.ok) { setError(res.message ?? '忽略失败'); await load(true); return }
+    if (!res.ok) { setError(res.message ?? '忽略失败'); await load(true, true); return }
     showNotice(res.message ?? '已忽略重启待办')
-    await load(false)
+    await load(false, true)
   })
 
   const onRefresh = async (): Promise<void> => {
@@ -155,7 +155,7 @@ export function UpdaterPanel(): JSX.Element {
     try {
       const res = await refresh()
       await syncBridgeStatus({ snapshot: res.snapshot })
-      await load(false)
+      await load(false, true)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally { setBusy(null) }
@@ -184,7 +184,7 @@ export function UpdaterPanel(): JSX.Element {
       result = await repairHealth()
       await syncBridgeStatus({ health: result.report })
       if (result.ok) showNotice(result.message)
-      await load(true)
+      await load(true, true)
     })
     return result
   }
@@ -325,7 +325,7 @@ export function UpdaterPanel(): JSX.Element {
           onUpdatePolicy={onUpdatePolicy}
           onNotice={showNotice}
           onError={setError}
-          onDone={async () => { await load(true) }}
+          onDone={async () => { await load(true, true) }}
         />
       ) : null}
 

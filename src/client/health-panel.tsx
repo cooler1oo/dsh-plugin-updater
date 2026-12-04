@@ -4,7 +4,7 @@
  * 展示三类本机异常（启用清单丢失、包目录残缺、已装版本与清单不一致），
  * 点击一键修复前强制弹出二次确认，确认后执行修复并即时刷新最新体检结果。
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { HealthRepairResult, HealthReport } from '../shared/health.ts'
 import { healthIssueLabel } from '../shared/health.ts'
 import { formatLocalDateTime } from './format.ts'
@@ -28,6 +28,12 @@ export function HealthPanel({
   const repairing = busy === '__health_repair__'
   const issues = report?.issues ?? []
   const fixableCount = issues.filter((item) => item.fixable).length
+
+  useEffect(() => {
+    if (fixableCount === 0 && confirming) {
+      setConfirming(false)
+    }
+  }, [fixableCount, confirming])
 
   const handleConfirmRepair = async (): Promise<void> => {
     setConfirming(false)
@@ -85,7 +91,7 @@ export function HealthPanel({
         <div className="upd-notice err" style={{ marginBottom: 0 }}>{report.error}</div>
       ) : null}
 
-      {confirming && issues.length > 0 ? (
+      {confirming && fixableCount > 0 ? (
         <div
           style={{
             marginBottom: 10,
